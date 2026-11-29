@@ -1,7 +1,10 @@
 import {
   OU_KEY,
   offlineQueue,
+  offlineQueueVerificada,
   offlineSave,
+  validarLoteOffline,
+  conciliarColaOffline,
   offlinePedidos,
   offlinePedidosSave,
   enqueueOffline,
@@ -12,6 +15,7 @@ import {
 } from './offline.js';
 
 import './modules/canvas-2d-willread-patch.js';
+import { sondearSesionApi } from './modules/sonda-sesion-api.js';
 import {
     createApiSqlGatewayClient,
     wrapSqlExecutorWithClientCache,
@@ -575,11 +579,17 @@ function prepareOfflineQueueInWorker(rawQueue) {
 }
 
 let sincronizacionOfflineEnCurso = false;
+// Solo protege esta instancia; un reinicio u otra pestaña requieren revisión.
+let _gnSyncOfflineConfirmacionIncierta = false;
 async function sincronizarOffline() {
     if (sincronizacionOfflineEnCurso) return;
+    if (_gnSyncOfflineConfirmacionIncierta) {
+        toast('Sincronización incierta: revisá la cola antes de reintentar.', 'error');
+        return;
+    }
     sincronizacionOfflineEnCurso = true;
     try {
-    let q = offlineQueue();
+    let q = offlineQueueVerificada();
     const hayCampo=esAndroidWebViewMapa() && esTecnicoOSupervisor() && !esAdmin() && leerColaCampo().length > 0;
     if (!q.length && !hayCampo) { toast('No hay pedidos offline pendientes', 'info'); return; }
     if (!NEON_OK || !_sql || modoOffline) {
@@ -594,6 +604,7 @@ async function sincronizarOffline() {
     await syncTrabajoCampo();
     if (!q.length) return;
     q = await prepareOfflineQueueInWorker(q);
+    validarLoteOffline(q);
 
     toast('Sincronizando ' + q.length + ' pedido(s)...', 'info');
     let ok = 0, fail = 0;
@@ -622,10 +633,15 @@ async function sincronizarOffline() {
         }
     }
 
-    // No sobrescribir operaciones agregadas mientras se sincronizaba este lote.
-    const procesadas = new Set(q.map(op => op._offlineId));
-    const agregadas = offlineQueue().filter(op => !procesadas.has(op._offlineId));
-    offlineSave([...remaining, ...agregadas]);
+    // Preservar operaciones nuevas o editadas mientras se procesaba el lote.
+    const actual = offlineQueueVerificada();
+    const reconciliada = conciliarColaOffline(q, actual, remaining);
+    try { offlineSave(reconciliada); }
+    catch (_) {
+        _gnSyncOfflineConfirmacionIncierta = true;
+        toast('Algunas operaciones podrían haberse enviado, pero no se pudo confirmar la cola. Revisala antes de reintentar.', 'error');
+        return;
+    }
     actualizarBadgeOffline();
 
     if (ok > 0) {
@@ -634,6 +650,10 @@ async function sincronizarOffline() {
     } else {
         toast('No se pudo sincronizar. Reintentá más tarde.', 'error');
     }
+    } catch (_) {
+        // Si falla una lectura tras enviar, el estado remoto puede ser incierto.
+        _gnSyncOfflineConfirmacionIncierta = true;
+        toast('No se pudo confirmar la sincronización. Revisá la cola antes de reintentar.', 'error');
     } finally { sincronizacionOfflineEnCurso = false; }
 }
 
@@ -942,6 +962,18 @@ async function heartbeat() {
         return;
     }
 
+    // Experimental: verificar sesión no equivale a disponibilidad del gateway.
+    // Nunca habilita NEON_OK, limpia colas, reconecta SQL ni altera modo offline.
+    if (window.APP_CONFIG?.app?.sondaHeartbeatApi === true) {
+        try {
+            const token = getApiToken();
+            if (getApiBaseUrl() && token) {
+                await sondearSesionApi({ apiUrl, token, tokenActual: getApiToken });
+            }
+        } catch (_) { /* Sin fallback a SQL ni cambios de sesión/cola. */ }
+        return;
+    }
+
     try {
         await sqlSimple('SELECT 1');
         registrarActividadSesionUsuario();
@@ -1216,7 +1248,7 @@ async function initNeonImpl() {
                     try { neonConfig.fetchEndpoint = host => `https://${host}/sql`; } catch(_){}
                     try { delete neonConfig.fetchConnectionCache; } catch(_){}
                 }
-                const fn = neon(window.APP_CONFIG.neon.connectionString);
+                const fn = neon(directCs);
                 _sql = wrapSqlExecutorWithClientCache(
                     async (q) => {
                         const rows = await fn([q]);
@@ -1224,7 +1256,8 @@ async function initNeonImpl() {
                         if (rows && rows.rows) return rows;
                         return { rows: [] };
                     },
-                    () => `${app?.u?.tenant_id ?? app?.u?.tid ?? ''}:${app?.u?.id ?? ''}`
+                    () => JSON.stringify([app?.u?.tenant_id ?? app?.u?.tid ?? '', app?.u?.id ?? '']),
+                    JSON.stringify(['neon-directo', directCs])
                 );
                 let test = null;
                 let pingErr = null;

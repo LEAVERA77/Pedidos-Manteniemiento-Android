@@ -29,7 +29,13 @@ export function createBaileysTenantRuntime({managerDependencies,guardStore,safet
   checkBeforeSend:args=>policy.checkBeforeSend(args),
   assertLease:id=>manager.assertHeld(id),sleep,now,random,
  });
- bridge=createBaileysTenantInbound({manager,guardStore,queue,handleBot,buildPayload,extractText,isStop,
+ // Ventanas de entrada, deduplicación y mute también deben pertenecer a la
+ // generación vigente. STOP y cuarentena permanecen fuera de esta barrera.
+ const inboundGuardStore=fencePolicyTransactions?{
+  ...guardStore,
+  recordInbound:args=>guardStore.recordInbound({...args,transaction:work=>transactionForTenant(args.tenantId,work)}),
+ }:guardStore;
+ bridge=createBaileysTenantInbound({manager,guardStore:inboundGuardStore,queue,handleBot,buildPayload,extractText,isStop,
   recordStop:args=>safety.recordStop(args),pauseTenant:args=>safety.pauseTenant(args)});
  return {start:id=>manager.start(id),stop:id=>manager.stop(id),status:id=>manager.status(id)};
 }

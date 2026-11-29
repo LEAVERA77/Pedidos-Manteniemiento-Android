@@ -184,4 +184,12 @@ describe("neonQueryCache — L1 LRU + L2 Redis + Singleflight + Table Invalidati
     expect(stats.l2Hits).toBe(1);
     expect(stats.redisConnected).toBe(true);
   });
+  it("no mezcla SQL que difiere solo en espacios dentro de literales", async () => {
+    const executor=vi.fn(async sql=>({rows:[{sql}],rowCount:1}));
+    const a="SELECT id FROM pedidos WHERE cliente = 'Juan  Perez'",b="SELECT id FROM pedidos WHERE cliente = 'Juan Perez'";
+    expect((await executeCachedDbQueryWithMeta(a,[],executor,{scopeKey:'t:1'})).result.rows[0].sql).toBe(a);
+    expect((await executeCachedDbQueryWithMeta(b,[],executor,{scopeKey:'t:1'})).result.rows[0].sql).toBe(b);
+    expect(executor).toHaveBeenCalledTimes(2);
+  });
+
 });

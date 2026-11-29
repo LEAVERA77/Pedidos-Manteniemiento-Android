@@ -8,7 +8,8 @@
  * made by leavera77
  */
 
-const SESSION_PREFIX = 'gn_sqlc_v1:';
+const SESSION_PREFIX = 'gn_sqlc_v2:';
+const OLD_SESSION_PREFIX = 'gn_sqlc_v1:';
 const MAX_L1_ITEMS = 250;
 const MAX_SESSION_ITEM_CHARS = 180_000;
 
@@ -47,6 +48,8 @@ const OPERATIONAL_TABLES = new Set([
 const clientL1 = new Map();
 /** @type {Map<string, Promise<{ rows: any[], rowCount: number }>>} */
 const clientInFlight = new Map();
+// Invalida también resultados que todavía están esperando la red.
+let clientCacheRevision = 0;
 
 const clientStats = {
     hitsL1: 0,
@@ -56,17 +59,15 @@ const clientStats = {
     invalidations: 0,
 };
 
-function fastHash(str) {
-    let h1 = 0xdeadbeef ^ str.length;
-    let h2 = 0x41c6ce57 ^ str.length;
-    for (let i = 0; i < str.length; i++) {
-        const ch = str.charCodeAt(i);
-        h1 = Math.imul(h1 ^ ch, 2654435761);
-        h2 = Math.imul(h2 ^ ch, 1597334677);
-    }
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+// Se guarda únicamente el digest del contexto completo y SQL exacto; no el JWT.
+// Si WebCrypto no existe o falla, la consulta va a red sin caché.
+async function clientCacheKey(namespace, scope, sql) {
+    if (!globalThis.crypto?.subtle || typeof TextEncoder !== 'function') return null;
+    try {
+        const bytes = new TextEncoder().encode(JSON.stringify([namespace, scope, sql]));
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+        return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+    } catch (_) { return null; }
 }
 
 function stripSqlCommentsAndStrings(raw) {
@@ -194,6 +195,8 @@ function notifySwInvalidate(tables) {
  */
 export function invalidateClientSqlCache(tables) {
     clientStats.invalidations += 1;
+    clientCacheRevision += 1;
+    clientInFlight.clear();
     const filterTables = Array.isArray(tables) && tables.length > 0 ? new Set(tables) : null;
 
     if (!filterTables) {
@@ -202,7 +205,7 @@ export function invalidateClientSqlCache(tables) {
             if (typeof sessionStorage !== 'undefined') {
                 for (let i = sessionStorage.length - 1; i >= 0; i--) {
                     const k = sessionStorage.key(i);
-                    if (k && k.startsWith(SESSION_PREFIX)) sessionStorage.removeItem(k);
+                    if (k && (k.startsWith(SESSION_PREFIX) || k.startsWith(OLD_SESSION_PREFIX))) sessionStorage.removeItem(k);
                 }
             }
         } catch (_) {}
@@ -220,7 +223,9 @@ export function invalidateClientSqlCache(tables) {
         if (typeof sessionStorage !== 'undefined') {
             for (let i = sessionStorage.length - 1; i >= 0; i--) {
                 const k = sessionStorage.key(i);
-                if (!k || !k.startsWith(SESSION_PREFIX)) continue;
+                if (!k) continue;
+                if (k.startsWith(OLD_SESSION_PREFIX)) { sessionStorage.removeItem(k); continue; }
+                if (!k.startsWith(SESSION_PREFIX)) continue;
                 const raw = sessionStorage.getItem(k);
                 if (!raw) continue;
                 try {
@@ -304,7 +309,7 @@ function installFetchWriteInvalidationHookOnce() {
 /**
  * Envuelve cualquier función ejecutora `_sql(query)` con caché L1 + sessionStorage + Singleflight.
  */
-export function wrapSqlExecutorWithClientCache(rawSqlFn, getScopeTokenFn) {
+export function wrapSqlExecutorWithClientCache(rawSqlFn, getScopeTokenFn, cacheNamespace) {
     installFetchWriteInvalidationHookOnce();
 
     return async function cachedSqlExecutor(q) {
@@ -322,9 +327,19 @@ export function wrapSqlExecutorWithClientCache(rawSqlFn, getScopeTokenFn) {
             return rawSqlFn(sqlText);
         }
 
-        const scopeTok = String((getScopeTokenFn && getScopeTokenFn()) || 'anon').slice(-24);
-        const normSql = sqlText.replace(/\s+/g, ' ');
-        const key = `${scopeTok}:${fastHash(normSql)}`;
+        const getScope = () => String((getScopeTokenFn && getScopeTokenFn()) || 'anon');
+        const scopeTok = getScope();
+        const assertScope = () => { if (getScope() !== scopeTok) throw new Error('La sesión o el contexto cambió durante la consulta'); };
+        const key = typeof cacheNamespace === 'string' && cacheNamespace
+            ? await clientCacheKey(cacheNamespace, scopeTok, sqlText) : null;
+        assertScope();
+        if (!key) {
+            clientStats.networkCalls += 1;
+            const result = await rawSqlFn(sqlText);
+            assertScope();
+            return result;
+        }
+        const revision = clientCacheRevision;
         const now = Date.now();
 
         const mem = clientL1.get(key);
@@ -354,12 +369,14 @@ export function wrapSqlExecutorWithClientCache(rawSqlFn, getScopeTokenFn) {
         if (inflight) {
             clientStats.coalesced += 1;
             const shared = await inflight;
+            assertScope();
             return { rows: JSON.parse(shared.rowsJson), rowCount: shared.rowCount };
         }
 
         const p = (async () => {
             clientStats.networkCalls += 1;
             const res = await rawSqlFn(sqlText);
+            assertScope();
             const rowsArr = Array.isArray(res?.rows) ? res.rows : [];
             const rowsJson = JSON.stringify(rowsArr);
             const rowCount = res?.rowCount ?? rowsArr.length;
@@ -371,7 +388,7 @@ export function wrapSqlExecutorWithClientCache(rawSqlFn, getScopeTokenFn) {
                 tier: meta.tier,
             };
 
-            if (rowsJson.length <= MAX_SESSION_ITEM_CHARS * 4) {
+            if (revision === clientCacheRevision && rowsJson.length <= MAX_SESSION_ITEM_CHARS * 4) {
                 while (clientL1.size >= MAX_L1_ITEMS) {
                     const oldest = clientL1.keys().next().value;
                     if (!oldest) break;
@@ -381,6 +398,7 @@ export function wrapSqlExecutorWithClientCache(rawSqlFn, getScopeTokenFn) {
             }
 
             if (
+                revision === clientCacheRevision &&
                 (meta.tier === 'catalog' || meta.tier === 'static') &&
                 rowsJson.length <= MAX_SESSION_ITEM_CHARS
             ) {
@@ -395,9 +413,10 @@ export function wrapSqlExecutorWithClientCache(rawSqlFn, getScopeTokenFn) {
         clientInFlight.set(key, p);
         try {
             const out = await p;
+            assertScope();
             return { rows: JSON.parse(out.rowsJson), rowCount: out.rowCount };
         } finally {
-            clientInFlight.delete(key);
+            if (clientInFlight.get(key) === p) clientInFlight.delete(key);
         }
     };
 }
@@ -502,8 +521,8 @@ export async function createApiSqlGatewayClient({
 
     return wrapSqlExecutorWithClientCache(rawNetworkSql, () => {
         const u = getAppUser ? getAppUser() : null;
-        return `${getApiToken() || ''}:${u?.tenant_id ?? u?.tid ?? ''}:${u?.id ?? ''}`;
-    });
+        return JSON.stringify([getApiToken() || '', u?.tenant_id ?? u?.tid ?? '', u?.id ?? '']);
+    }, JSON.stringify(['api', apiBase]));
 }
 
 /** Política experimental: con API obligatoria nunca intentar Neon directo como fallback. */

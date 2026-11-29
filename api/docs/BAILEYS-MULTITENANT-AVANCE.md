@@ -290,3 +290,18 @@ requiere diseñar configuración offline mínima sin secretos, validar origen y
 contexto de cola, y probar interfaz/flujo reales antes de hablar de soporte
 completo. También falta evaluar tamaño, cuota, publicación y MIME reales, además
 de los riesgos de mezclas de versiones y pestañas en uso.
+
+## Fencing de registro de entrada — WIP
+
+En el runtime configurado experimental, `recordInbound` usa ahora el wrapper
+de fencing de la misma generación que las reservas: la escritura de ventana,
+deduplicación y estado de repetición queda en esa transacción. La prueba con
+socket simulado y PostgreSQL local comprobó entrada válida y, tras adelantar
+manualmente la generación, rechazo de una nueva entrada antes de mutar, invocar
+el bot o enviar. Un fallo inyectado durante escritura revierte toda la entrada.
+STOP y cuarentena siguen deliberadamente fuera de ese fencing, para no descartar
+bajas solo por un token obsoleto cuando el lease todavía parece válido. No
+garantiza recepción ni persistencia de STOP si el socket ya se invalidó o la
+base no está disponible. Una transacción que ya obtuvo el lock puede completar
+antes del relevo; el bot, otros writes y red aún no quedan todos protegidos.
+No activar el runtime ni conectar WhatsApp; no garantiza entrega única.

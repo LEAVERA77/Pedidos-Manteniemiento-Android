@@ -410,6 +410,7 @@ async function resolveVersionStamp(tables, redis) {
 function buildCacheKey(normalizedSql, params, scopeKey, versionStamp) {
   const h = crypto
     .createHash("sha256")
+    .update("sql-exact-v2\0")
     .update(scopeKey || "")
     .update("\0")
     .update(versionStamp)
@@ -502,7 +503,8 @@ export async function executeCachedDbQueryWithMeta(sqlText, params, executor, op
     return { result, cacheStatus: "BYPASS" };
   }
 
-  const normalizedSql = text.trim().replace(/\s+/g, " ");
+  // Nunca normalizar espacios en el texto SQL: dentro de literales son datos.
+  const normalizedSql = text;
   const redis = await getActiveRedis();
   const versionStamp = await resolveVersionStamp(info.tables, redis);
   const key = buildCacheKey(normalizedSql, params, options.scopeKey || "", versionStamp);

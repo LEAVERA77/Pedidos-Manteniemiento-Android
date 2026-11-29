@@ -113,7 +113,23 @@ describe.skipIf(!dsn)('fencing experimental PG para estado de autenticación',()
    await expect(policy.checkBeforeSend(params)).rejects.toThrow(/obsoleto/);
   }finally{await owner?.release()}
  });
- it('runtime real simulado rechaza reserva con fencing obsoleto antes de enviar',async()=>{
+ it('si falla la escritura de una entrada fenced revierte id, contacto y límite',async()=>{
+  const {createBaileysGuardPostgres}=await import('../services/baileysGuardPostgres.js');
+  const guard=createBaileysGuardPostgres({keyBase64:Buffer.alloc(32,7).toString('base64')});let owner;
+  try{
+   owner=await lease(2);
+   const tables=['baileys_guard_inbound_ids','baileys_guard_contacts','baileys_guard_limits'];
+   const before=await Promise.all(tables.map(t=>pool.query(`SELECT count(*)::int AS n FROM ${t} WHERE tenant_id=2`).then(r=>r.rows[0].n)));
+   const failing=work=>fenced(owner.fence,db=>work({query:(text,...args)=>{
+    if(String(text).startsWith('UPDATE baileys_guard_contacts'))throw Error('fallo local simulado');
+    return db.query(text,...args);
+   }}));
+   await expect(guard.recordInbound({tenantId:2,jid:'5493436980000@s.whatsapp.net',messageId:'rollback-test',text:'hola',messageTimestamp:Date.now(),transaction:failing})).rejects.toThrow('fallo local simulado');
+   const after=await Promise.all(tables.map(t=>pool.query(`SELECT count(*)::int AS n FROM ${t} WHERE tenant_id=2`).then(r=>r.rows[0].n)));
+   expect(after).toEqual(before);
+  }finally{await owner?.release()}
+ });
+ it('runtime rechaza entrada con fencing obsoleto antes de guardar, procesar o enviar',async()=>{
   const {createBaileysTenantRuntime}=await import('../services/baileysTenantRuntime.js');
   const {createBaileysGuardPostgres}=await import('../services/baileysGuardPostgres.js');
   const {createBaileysTenantSafety}=await import('../services/baileysTenantSafety.js');
@@ -121,8 +137,12 @@ describe.skipIf(!dsn)('fencing experimental PG para estado de autenticación',()
   const guard=createBaileysGuardPostgres({keyBase64}),safety=createBaileysTenantSafety({keyBase64});
   await pool.query("INSERT INTO baileys_warmup_state (tenant_id,warmup_forced_ready) VALUES (1,TRUE)");
   const socket={ev:new EventEmitter(),ws:{close:vi.fn()},readMessages:vi.fn(async()=>{}),sendPresenceUpdate:vi.fn(async()=>{}),sendMessage:vi.fn(async()=>({id:'simulado'}))};
-  const results=[];
-  const runtime=createBaileysTenantRuntime({guardStore:guard,safety,resolveTrusted:async()=>true,fencePolicyTransactions:true,
+  const results=[],inboundResults=[];
+  const tracedGuard={...guard,recordInbound:async args=>{
+   try{const value=await guard.recordInbound(args);inboundResults.push({ok:true});return value}
+   catch(error){inboundResults.push({ok:false,error:error.message});throw error}
+  }};
+  const runtime=createBaileysTenantRuntime({guardStore:tracedGuard,safety,resolveTrusted:async()=>true,fencePolicyTransactions:true,
    managerDependencies:{acquireLease:(id,onLost)=>lease(id,{onLost}),loadAuth:async()=>({state:{creds:{},keys:{get:async()=>({}),set:async()=>{}}},saveCreds:async()=>{},flush:async()=>{}}),makeSocket:async()=>socket,makeQr:async()=>''},
    extractText:m=>m.message.conversation,isStop:t=>t==='STOP',buildPayload:async()=>({}),sleep:async()=>{},random:()=>0,
    handleBot:async(_payload,tenantId,{sendReply,senderDigits})=>{results.push(await sendReply({tenantId,toDigits:senderDigits,bodyText:'respuesta'}))},
@@ -133,12 +153,16 @@ describe.skipIf(!dsn)('fencing experimental PG para estado de autenticación',()
    socket.ev.emit('messages.upsert',{type:'notify',messages:[msg('m1','hola')]});
    await vi.waitFor(()=>expect(results).toHaveLength(1));expect(results[0].ok).toBe(true);expect(socket.sendMessage).toHaveBeenCalledTimes(1);
    const before=(await pool.query('SELECT count(*)::int n FROM baileys_guard_attempts WHERE tenant_id=1')).rows[0].n;
+   const inboundBefore=(await pool.query('SELECT count(*)::int n FROM baileys_guard_inbound_ids WHERE tenant_id=1')).rows[0].n;
+   const contactsBefore=(await pool.query('SELECT * FROM baileys_guard_contacts WHERE tenant_id=1')).rows;
    // Manipulación local únicamente para simular que el token ya fue superado.
    await pool.query('UPDATE baileys_tenant_fence SET generation=generation+1 WHERE tenant_id=1');
    socket.ev.emit('messages.upsert',{type:'notify',messages:[msg('m2','otro mensaje')]});
-   await vi.waitFor(()=>expect(results).toHaveLength(2));expect(results[1]).toMatchObject({ok:false,error:'guard_unavailable'});
-   expect(socket.sendMessage).toHaveBeenCalledTimes(1);
+   await vi.waitFor(()=>expect(inboundResults).toHaveLength(2));expect(inboundResults[1]).toMatchObject({ok:false});expect(inboundResults[1].error).toMatch(/obsoleto/);
+   expect(results).toHaveLength(1);expect(socket.sendMessage).toHaveBeenCalledTimes(1);
    expect((await pool.query('SELECT count(*)::int n FROM baileys_guard_attempts WHERE tenant_id=1')).rows[0].n).toBe(before);
+   expect((await pool.query('SELECT count(*)::int n FROM baileys_guard_inbound_ids WHERE tenant_id=1')).rows[0].n).toBe(inboundBefore);
+   expect((await pool.query('SELECT * FROM baileys_guard_contacts WHERE tenant_id=1')).rows).toEqual(contactsBefore);
    // STOP no usa el fencing de reservas: incluso con generación obsoleta se registra
    // si el lease todavía parece válido. La pérdida real del lease sigue en cuarentena.
    socket.ev.emit('messages.upsert',{type:'notify',messages:[msg('m3','STOP')]});

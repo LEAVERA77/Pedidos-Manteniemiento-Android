@@ -10,11 +10,12 @@ export function createBaileysGuardPostgres({keyBase64=process.env.BAILEYS_GUARD_
  const key=Buffer.from(keyBase64,'base64');
  const mac=(purpose,tenant,val)=>createHmac('sha256',key).update(JSON.stringify([purpose,tenant,val])).digest();
  const contact=(t,j)=>{validTenant(t);validJid(j);return mac('contact',t,j)};
- async function recordInbound({tenantId,jid,messageId,text='',messageTimestamp}){
+ async function recordInbound({tenantId,jid,messageId,text='',messageTimestamp,transaction:runTransaction=transaction}){
   const c=contact(tenantId,jid);
   if(typeof messageId!=='string'||!messageId||messageId.length>512||typeof text!=='string'||text.length>10000)throw Error('Mensaje inválido');
   const ms=Number(messageTimestamp);if(!Number.isFinite(ms)||ms<=0)throw Error('Fecha de mensaje inválida');
-  return transaction(async db=>{
+  if(typeof runTransaction!=='function')throw Error('Transacción de entrada inválida');
+  return runTransaction(async db=>{
    // El mismo candado serializa entradas y reservas por tenant, también entre réplicas.
    await db.query('INSERT INTO baileys_guard_limits(tenant_id) VALUES($1) ON CONFLICT DO NOTHING',[tenantId]);
    await db.query('SELECT tenant_id FROM baileys_guard_limits WHERE tenant_id=$1 FOR UPDATE',[tenantId]);

@@ -19,9 +19,54 @@ export function offlineQueue() {
     try { return JSON.parse(localStorage.getItem(OQ_KEY) || '[]'); }
     catch(_) { return []; }
 }
-export function offlineSave(queue) {
-    try { localStorage.setItem(OQ_KEY, JSON.stringify(queue)); } catch(_) {}
+/** Para escrituras y sincronización: nunca convertir una cola ilegible en vacía. */
+export function offlineQueueVerificada() {
+    try {
+        const raw = localStorage.getItem(OQ_KEY);
+        const queue = raw === null ? [] : JSON.parse(raw);
+        if (!Array.isArray(queue)) throw new Error('cola inválida');
+        return queue;
+    } catch (_) {
+        throw new Error('No se pudo leer la cola offline; no se modificó.');
+    }
 }
+export function offlineSave(queue) {
+    if (!Array.isArray(queue)) throw new Error('La cola offline no es válida.');
+    try {
+        const raw = JSON.stringify(queue);
+        localStorage.setItem(OQ_KEY, raw);
+        if (localStorage.getItem(OQ_KEY) !== raw) throw new Error('escritura no confirmada');
+    } catch (_) {
+        throw new Error('No se pudo confirmar el guardado offline; revisá la cola antes de reintentar.');
+    }
+}
+/** Conserva duplicados, elementos nuevos y cambios simultáneos; no repara IDs ambiguos. */
+export function validarLoteOffline(queue) {
+    if (!Array.isArray(queue)) throw new Error('La cola offline no es válida.');
+    const ids = new Set();
+    for (const op of queue) {
+        const id = op?._offlineId;
+        if (typeof id !== 'string' || !id || ids.has(id))
+            throw new Error('Hay operaciones sin identificador único; se conservan para revisión.');
+        ids.add(id);
+    }
+}
+export function conciliarColaOffline(lote, actual, fallidas) {
+    validarLoteOffline(lote);
+    if (!Array.isArray(actual) || !Array.isArray(fallidas)) throw new Error('La cola offline no es válida.');
+    const original = new Map(lote.map(op => [op._offlineId, JSON.stringify(op)]));
+    const consumidos = new Set();
+    const agregadas = actual.filter(op => {
+        const id = op?._offlineId;
+        if (original.has(id) && !consumidos.has(id) && original.get(id) === JSON.stringify(op)) {
+            consumidos.add(id);
+            return false;
+        }
+        return true;
+    });
+    return [...fallidas, ...agregadas];
+}
+
 export function offlinePedidos() {
     try {
         return JSON.parse(localStorage.getItem(offlinePedidosStorageKey()) || '[]');
@@ -37,10 +82,13 @@ export function offlinePedidosSave(pedidos) {
 
 
 export function enqueueOffline(op) {
-    const q = offlineQueue();
+    // La lectura tolerante de la UI no es válida para escribir: si la cola está
+    // dañada, no convertirla silenciosamente en [] ni sobrescribirla.
+    const q = offlineQueueVerificada();
     q.push({ ...op, _offlineId: 'off_' + Date.now() + '_' + Math.random().toString(36).slice(2) });
+    // Podría haberse escrito aunque falló la lectura: revisar antes de reintentar.
     offlineSave(q);
-    actualizarBadgeOffline();
+    try { actualizarBadgeOffline(); } catch (_) { /* El guardado ya se confirmó. */ }
 }
 
 

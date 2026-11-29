@@ -57,3 +57,66 @@ cuenta, rubro, concurrencia e idempotencia. Suite API sin DSN: 406 aprobadas,
 dispositivos, cola real ni tráfico productivo. Los locks no sustituyen auditar
 otras rutas ni las garantías de integridad del esquema. No desplegar ni activar
 flags o migraciones sin completar los bloqueos de este documento.
+
+## Sonda de heartbeat y coherencia de caché — WIP
+
+La sonda de sesión preparada ahora tiene un único punto de integración optativo:
+`APP_CONFIG.app.sondaHeartbeatApi === true` sustituye el `SELECT 1` del
+heartbeat por `/api/sesion/estado` (servidor requiere `API_SESION_ESTADO_ENABLED`
+`true`). No se habilitó ninguno de los dos flags. No envía SQL ni usa fallback
+SQL si falta API, JWT o falla la sonda; no cambia `NEON_OK` ni modo offline,
+no sincroniza colas, no cierra sesión en 401/403 ni renueva actividad por una
+sonda. Conserva las comprobaciones previas de inactividad y duración máxima.
+Esto **no** resuelve reconexión, heartbeat del gateway ni disponibilidad de
+operaciones: con el flag activo ya no se ejecuta la reconexión anterior desde
+este heartbeat. No activarlo hasta diseñar y probar esa máquina de estados,
+colas y UX. La sonda con HTTP/JWT real y PG local verificó cambios de cuenta,
+cliente y entidad, sin caché; no acredita permisos de otras rutas.
+
+La caché SQL de servidor ahora usa texto exacto en la clave, con dominio nuevo,
+pues normalizar espacios confundía literales distintos. La caché cliente usa
+SHA-256 sobre destino explícito, contexto completo y SQL enviado (sin truncar
+el contexto ni colapsar espacios); no guarda esos valores en la clave de
+sessionStorage. Sin WebCrypto o sin identificador de destino, pasa a red sin
+caché. El formato de clave v2 no lee v1; las invalidaciones eliminan claves v1
+de esa misma pestaña. La clave no cifra datos: los resultados de catálogo aún
+pueden permanecer en sessionStorage y requieren revisión de privacidad. Un
+cambio de sesión durante una lectura cacheable hace rechazar su resultado: si
+el refresh JWT ocurre en esa llamada, puede requerir reintento. Una invalidación
+descarta entradas y coalescencia en vuelo y evita que una respuesta anterior
+repueble la caché; la petición antigua ya iniciada puede recibir su propio
+snapshot anterior. No cubre cambios ABA indetectables, otras pestañas, procesos,
+rotación de credenciales, SQL no cacheable, ni invalida por escrituras externas.
+Revisar rendimiento en WebView y compatibilidad antes de desplegar. Son correcciones
+de caché, **no una barrera de seguridad ni un reemplazo del gateway SQL**.
+
+El Service Worker v301 añade el módulo de sonda a la precarga obligatoria: 297
+recursos. Chromium local ensayó desde recursos v300 recuperados del commit
+publicado, caída de un recurso nuevo, preservación de shell/cola ficticia,
+reintento e importación offline. No demuestra arranque offline completo, APK,
+hosting real ni coherencia integral de versiones. La configuración sigue sin
+cachearse indiscriminadamente.
+
+## Conservación de cola SQL heredada — WIP, no garantiza entrega única
+
+Se endureció la lectura y escritura de `pmg_offline_queue`: encolar ya no
+sobrescribe una cola corrupta como si estuviera vacía, y solo informa guardado
+si localStorage confirma la escritura. La sincronización valida IDs únicos,
+conserva elementos agregados o editados durante el lote y no elimina los
+fallidos; si no puede confirmar el resultado local, avisa que algunas
+operaciones podrían haber llegado al servidor y bloquea reintentos en ESA
+instancia de la página. Los lotes antiguos sin ID o con IDs duplicados quedan
+pendientes para revisión, no se migran ni se borran automáticamente.
+
+Esta mitigación **no hace segura ni idempotente la cola SQL**. La cola sigue
+global, sin atribución fiable de usuario/tenant ni cifrado, y sus INSERT/UPDATE
+son SQL heredado ejecutado por el gateway. Un fallo de red después de un commit
+remoto puede causar repetición aunque localStorage funcione; bloqueo de
+confirmación incierta se pierde al recargar o cerrar la página y no coordina
+otras pestañas/WebView. No hay transacción atómica entre pestañas ni entre
+servidor y localStorage; el almacenamiento de pedidos por separado también
+puede fallar. No activar ni desplegar hasta migrar cada tipo de operación a
+una API idempotente y acotada, implementar reconciliación durable/aislamiento
+por usuario y tenant y ensayar recuperación, cuota, proceso muerto y cambios
+de sesión en dispositivo. La nueva comprobación puede detener sincronizaciones
+que antes seguían; comprobar primero y preservar cualquier cola real.

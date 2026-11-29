@@ -1,5 +1,5 @@
 // Service worker de Pedidos MG: los mapas usan la caché HTTP normal del navegador.
-const CACHE_SHELL = 'pmg-shell-v300';
+const CACHE_SHELL = 'pmg-shell-v301';
 const CACHE_API   = 'pmg-api-v1';
 const SW_VERSION  = '1.9.5';
 
@@ -152,6 +152,7 @@ function shellAssetUrls() {
     j('modules/pedido-detalle-hydrate.js'),
     j('modules/gn-usuario-nombres.js'),
     j('modules/directorio-usuarios-api.js'),
+    j('modules/sonda-sesion-api.js'),
     j('modules/gn-usuario-nombres-detalle-patch.js'),
     j('modules/pedido-detalle-incremental.js'),
     j('modules/pedido-fotos-campo-android.js'),
