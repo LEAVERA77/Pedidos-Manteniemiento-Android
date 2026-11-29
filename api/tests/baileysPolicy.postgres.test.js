@@ -82,6 +82,29 @@ describe.skipIf(!dsn)('política Baileys: cuotas y warm-up en transacción',()=>
   expect((await db.query('SELECT count(*)::int n FROM baileys_guard_attempts')).rows[0].n).toBe(0);
  });
 
+ it('revalida STOP, pausa y confianza sin volver a reservar',async()=>{
+  expect((await policy.checkAndReserve({tenantId:1,jid})).allowed).toBe(true);
+  expect((await policy.checkBeforeSend({tenantId:1,jid})).allowed).toBe(true);
+  trusted=false;expect((await policy.checkBeforeSend({tenantId:1,jid})).error).toBe('trusted_contacts_only');
+  trusted=true;await warmup.changeWarmupState(1,'pause');expect((await policy.checkBeforeSend({tenantId:1,jid})).error).toBe('warmup_not_active');
+  await warmup.changeWarmupState(1,'resume');await safety.pauseTenant({tenantId:1,reason:'unresolved_stop'});
+  expect((await policy.checkBeforeSend({tenantId:1,jid})).error).toBe('tenant_safety_paused');
+  await safety.recordStop({tenantId:1,jid});
+  const status=await safety.status(1);await safety.resumeTenant({tenantId:1,actorUserId:1,expectedReason:status.reason,expectedRevision:status.revision});
+  expect((await policy.checkBeforeSend({tenantId:1,jid})).error).toBe('contact_opted_out');
+  expect((await db.query('SELECT count(*)::int n FROM baileys_guard_attempts')).rows[0].n).toBe(1);
+  expect((await warmup.changeWarmupState(1,'status')).daily_sent).toBe(1);
+ });
+ it('un STOP persistido después de la reserva impide el envío simulado',async()=>{
+  const {createBaileysGuard}=await import('../services/baileysGuard.js');let sends=0;
+  const socket={sendMessage:async()=>{sends++},sendPresenceUpdate:async()=>{}};
+  const queue=createBaileysGuard({isReplyWindowOpen:guard.isReplyWindowOpen,assertLease:async()=>{},sleep:async()=>{},random:()=>0,
+   checkAndReserve:async args=>{const r=await policy.checkAndReserve(args);await safety.recordStop(args);return r},checkBeforeSend:policy.checkBeforeSend});
+  const result=await queue.enqueue({tenantId:1,jid,text:'respuesta',getSocket:()=>socket});
+  expect(result).toMatchObject({ok:false,error:'contact_opted_out'});expect(sends).toBe(0);
+  expect((await db.query('SELECT count(*)::int n FROM baileys_guard_attempts')).rows[0].n).toBe(1);
+ });
+
  it('un contacto confiable no habilita iniciar conversaciones ni salta la ventana',async()=>{
   const {createBaileysTrustedContacts}=await import('../services/baileysTrustedContacts.js');
   const {createBaileysPolicy}=await import('../services/baileysPolicy.js');

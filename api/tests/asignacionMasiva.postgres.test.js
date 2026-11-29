@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 const auth=vi.hoisted(()=>({user:{id:1,rol:'admin'}}));
 const dsn=process.env.ASIGNACION_TEST_DATABASE_URL||'';
 if(dsn){const u=new URL(dsn);if(!['127.0.0.1','localhost','::1','[::1]'].includes(u.hostname)||u.pathname!=='/gestornova_masiva_test')throw Error('Solo base local descartable gestornova_masiva_test');}
-vi.mock('../middleware/auth.js',()=>({authWithTenantHost:(req,_res,next)=>{req.user=auth.user;req.tenantId=1;req.businessTypeFilterEnabled=true;req.activeBusinessType='electricidad';next()},adminOnly:(_req,_res,next)=>next()}));
+vi.mock('../middleware/auth.js',()=>({authMiddleware:(_req,res)=>res.status(401).json({error:'No se prueba campo en este archivo'}),authWithTenantHost:(req,_res,next)=>{req.user=auth.user;req.tenantId=1;req.businessTypeFilterEnabled=true;req.activeBusinessType='electricidad';next()},adminOnly:(_req,_res,next)=>next()}));
 describe.skipIf(!dsn)('asignación masiva con PostgreSQL real aislado',()=>{
  let client,db,app;
  beforeAll(async()=>{

@@ -2,7 +2,7 @@ import { beforeEach, describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 const st = vi.hoisted(()=>({ pedido:null, user:{id:7,rol:'tecnico'}, queries:[], simularCarrera:false }));
-vi.mock('../middleware/auth.js',()=>({
+vi.mock('../middleware/auth.js',()=>({authMiddleware:(_req,res)=>res.status(401).json({error:'No se prueba campo en este archivo'}),
   authWithTenantHost:(_req,_res,next)=>{_req.user=st.user;_req.tenantId=1;next();},
   adminOnly:(_req,_res,next)=>next(),
 }));

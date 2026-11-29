@@ -32,3 +32,28 @@ Se preparó una sonda acotada de sesión y su helper, pero aún no se conecta al
 ## Avance: fallback de conexión directa
 
 La política experimental opt-in de `initNeonImpl` descarta la conexión directa, sin revocar credenciales ya distribuidas. No se activó y no sustituye retirar secretos, migrar consumidores ni revisar código Android. Ver `BAILEYS-MULTITENANT-AVANCE.md` para ensayos y límites.
+
+## Sincronización de campo: autorización endurecida, alcance acotado
+
+Solo `POST /api/pedidos/:id/trabajo-offline` verifica adicionalmente un JWT
+firmado con identificadores explícitos y coincidentes de usuario y entidad. En la
+misma transacción de la operación se vuelven a verificar y bloquear en lectura
+el usuario y el cliente actuales: pertenencia, actividad, rol técnico/supervisor
+y rubro. La sincronización conserva la comprobación de asignación, versión e
+idempotencia del pedido; no cambia la autenticación general ni habilita
+`AUTH_STRICT_TENANT`. El contexto de rubro de esta ruta no modifica el selector
+global de WhatsApp. Esto puede rechazar sesiones antiguas sin `tenant_id` o con
+tenant obsoleto: el cliente debe conservar el trabajo y requerir nueva sesión o
+revisión, nunca descartarlo. La consulta exige las columnas de usuario activo,
+rol y tenant/cliente, y `clientes.activo`, `tipo`, `active_business_type`;
+verificar compatibilidad, permisos, roles, el comportamiento ante error y el
+esquema reales antes de desplegar. La autorización de otras rutas y el gateway
+SQL siguen siendo inseguros; este cambio no constituye aislamiento completo.
+
+Pruebas Node 22 en cada repo: 13/13 específicas con PostgreSQL local descartable
+y JWT/middleware reales o simulados, incluidas variaciones de pertenencia, rol,
+cuenta, rubro, concurrencia e idempotencia. Suite API sin DSN: 406 aprobadas,
+128 omitidas; las omitidas no se consideran aprobadas. No se ensayó con Neon,
+dispositivos, cola real ni tráfico productivo. Los locks no sustituyen auditar
+otras rutas ni las garantías de integridad del esquema. No desplegar ni activar
+flags o migraciones sin completar los bloqueos de este documento.

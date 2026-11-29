@@ -26,6 +26,7 @@ export function createBaileysTenantRuntime({managerDependencies,guardStore,safet
  const queue=createBaileysGuard({
   isReplyWindowOpen:args=>guardStore.isReplyWindowOpen(args),
   checkAndReserve:args=>policy.checkAndReserve(args),
+  checkBeforeSend:args=>policy.checkBeforeSend(args),
   assertLease:id=>manager.assertHeld(id),sleep,now,random,
  });
  bridge=createBaileysTenantInbound({manager,guardStore,queue,handleBot,buildPayload,extractText,isStop,

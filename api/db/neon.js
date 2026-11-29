@@ -1,5 +1,6 @@
 import pg from "pg";
 import { normalizePgConnectionString } from "./pgSslUrl.js";
+import { strictNeonNodeConfig } from "./pgStrictNeon.js";
 import {
   classifySqlForCache,
   executeCachedDbQueryWithMeta,
@@ -18,13 +19,18 @@ const needsSsl =
   connectionString.includes("neon.tech") ||
   /[?&]sslmode=(require|prefer|verify-ca|verify-full|no-verify)/i.test(connectionString);
 
-export const pool = new Pool({
+const strict = process.env.PG_STRICT_TLS_ENABLED === "true";
+const connectionConfig = strict ? strictNeonNodeConfig(rawConnectionString) : {
   connectionString,
-  max: Math.max(4, Number(process.env.PG_POOL_MAX) || 12),
-  idleTimeoutMillis: Math.max(5000, Number(process.env.PG_IDLE_TIMEOUT_MS) || 30000),
   ...(needsSsl && !/[?&]sslmode=/i.test(connectionString)
     ? { ssl: { rejectUnauthorized: false } }
     : {}),
+};
+
+export const pool = new Pool({
+  ...connectionConfig,
+  max: Math.max(4, Number(process.env.PG_POOL_MAX) || 12),
+  idleTimeoutMillis: Math.max(5000, Number(process.env.PG_IDLE_TIMEOUT_MS) || 30000),
 });
 
 export { normalizePgConnectionString };

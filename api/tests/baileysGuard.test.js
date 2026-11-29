@@ -2,7 +2,7 @@ import {describe,it,expect,vi} from 'vitest';
 import {createBaileysGuard} from '../services/baileysGuard.js';
 function fixture(){
  let clock=100000;const events=[];const sock={readMessages:vi.fn(async()=>events.push(['read',clock])),sendPresenceUpdate:vi.fn(async state=>events.push([state,clock])),sendMessage:vi.fn(async()=>{events.push(['send',clock]);return {id:'ok'}})};
- const deps={checkAndReserve:vi.fn(async()=>({allowed:true})),isReplyWindowOpen:vi.fn(async()=>true),assertLease:vi.fn(async()=>{}),sleep:vi.fn(async ms=>{clock+=ms}),now:()=>clock,random:()=>0};
+ const deps={checkAndReserve:vi.fn(async()=>({allowed:true})),checkBeforeSend:vi.fn(async()=>({allowed:true})),isReplyWindowOpen:vi.fn(async()=>true),assertLease:vi.fn(async()=>{}),sleep:vi.fn(async ms=>{clock+=ms}),now:()=>clock,random:()=>0};
  const guard=createBaileysGuard(deps),job=(tenantId=1)=>({tenantId,jid:'5493436980000@s.whatsapp.net',text:'Hola',getSocket:()=>sock,messageKey:{id:'a'}});
  return {guard,job,sock,deps,events};
 }
@@ -32,6 +32,12 @@ describe('cola Baileys aislada, aún sin integración',()=>{
  it('falla cerrado con tiempos de espaciado sospechosos y sin enviar',async()=>{
   const {guard,job,sock,deps}=fixture();deps.checkAndReserve.mockResolvedValue({allowed:false,error:'spacing_wait',retry_after_ms:6001});
   expect((await guard.enqueue(job())).error).toBe('spacing_unavailable');expect(sock.sendMessage).not.toHaveBeenCalled();
+ });
+ it('no envía si seguridad, ventana o lease cambian después de reservar',async()=>{
+  const {guard,job,sock,deps}=fixture();deps.checkBeforeSend.mockResolvedValueOnce({allowed:false,error:'contact_opted_out'});
+  expect((await guard.enqueue(job())).error).toBe('contact_opted_out');expect(sock.sendMessage).not.toHaveBeenCalled();
+  deps.checkBeforeSend.mockResolvedValue({allowed:true});deps.isReplyWindowOpen.mockReset().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  expect((await guard.enqueue(job())).error).toBe('outside_reply_window_or_muted');expect(sock.sendMessage).not.toHaveBeenCalled();
  });
  it('un fallo durante sendMessage produce resultado incierto, no reintenta',async()=>{
   const {guard,job,sock}=fixture();sock.sendMessage.mockRejectedValue(Error('red'));

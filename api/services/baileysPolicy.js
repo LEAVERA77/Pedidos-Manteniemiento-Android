@@ -4,7 +4,7 @@
  * La confianza es resuelta por el servidor, jamás por parámetros del cliente.
  */
 import {withTransaction} from '../db/neon.js';
-import {reserveWarmupAttempt} from './baileysWarmup.js';
+import {reserveWarmupAttempt,checkWarmupBeforeSend} from './baileysWarmup.js';
 
 export function createBaileysPolicy({guard,safety,resolveTrusted,transaction=withTransaction,transactionForTenant=null,warmup=reserveWarmupAttempt}={}) {
  if(!guard || typeof guard.checkAndReserve!=='function' || !safety || typeof safety.checkForSend!=='function' || typeof resolveTrusted!=='function' ||
@@ -33,5 +33,17 @@ export function createBaileysPolicy({guard,safety,resolveTrusted,transaction=wit
    throw e;
   }
  }
- return {checkAndReserve};
+ // Revalidación posterior a la reserva: no devuelve cuotas si se deniega.
+ async function checkBeforeSend({tenantId,jid}){
+  const run=transactionForTenant ? work=>transactionForTenant(tenantId,work) : transaction;
+  return run(async db=>{
+   const sameTransaction=fn=>fn(db);
+   const safe=await safety.checkForSend({tenantId,jid,transaction:sameTransaction});
+   if(!safe?.allowed)return safe || {allowed:false,error:'safety_unavailable'};
+   const trusted=await resolveTrusted({tenantId,jid,transaction:sameTransaction});
+   if(typeof trusted!=='boolean')throw Error('No se pudo verificar la confianza');
+   return checkWarmupBeforeSend(tenantId,{isTrusted:trusted,transaction:sameTransaction});
+  });
+ }
+ return {checkAndReserve,checkBeforeSend};
 }

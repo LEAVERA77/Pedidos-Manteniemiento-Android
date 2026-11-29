@@ -1,5 +1,5 @@
 // Service worker de Pedidos MG: los mapas usan la caché HTTP normal del navegador.
-const CACHE_SHELL = 'pmg-shell-v298';
+const CACHE_SHELL = 'pmg-shell-v300';
 const CACHE_API   = 'pmg-api-v1';
 const SW_VERSION  = '1.9.5';
 
@@ -10,6 +10,60 @@ function shellAssetUrls() {
   const j = (p) => base + p.replace(/^\//, '');
   return [
     j('index.html'),
+    // Dependencias locales estáticas y literales del shell y sus módulos.
+    j('autocompletado-calles.js'),
+    j('js/core.js'),
+    j('js/pedidos-toolbar-filtros-exclusivos.js'),
+    j('js/utils.js'),
+    j('modules/admin-cambiar-credenciales.js'),
+    j('modules/admin-crear-usuario-panel.js'),
+    j('modules/admin-geocerca-settings-ui.js'),
+    j('modules/admin-historicos-neon-fetch.js'),
+    j('modules/admin-historicos.js'),
+    j('modules/admin-lista-usuarios-neon.js'),
+    j('modules/admin-opinion-banner-realtime.js'),
+    j('modules/admin-socios-carga-tenant.js'),
+    j('modules/admin-usuarios-whatsapp.js'),
+    j('modules/app-kpi-informe-pdf-loaders.js'),
+    j('modules/canvas-2d-willread-patch.js'),
+    j('modules/dashboard-gerencia.js'),
+    j('modules/emailjs-plantilla-unificada.js'),
+    j('modules/empresa-encabezado-pdf.js'),
+    j('modules/estadisticas-chart-captions.js'),
+    j('modules/estadisticas-ranking-sla-ui.js'),
+    j('modules/export-pedidos-admin-stats.js'),
+    j('modules/fcm-token-registro.js'),
+    j('modules/filtros-checkboxes.js'),
+    j('modules/formato-numero-celda.js'),
+    j('modules/gn-asistente-paridad-magic-mt.js'),
+    j('modules/gn-features-bootstrap.js'),
+    j('modules/gn-fuzzy-texto-levenshtein.js'),
+    j('modules/gn-tenant-solo-tecnico-ui.js'),
+    j('modules/graficos-pdf-export-theme.js'),
+    j('modules/ia-reclamos-copy-by-negocio.js'),
+    j('modules/informe-empresa-html-encabezado.js'),
+    j('modules/informes-estadisticas-pdf-charts-layout.js'),
+    j('modules/kpi-admin-rubro-ui.js'),
+    j('modules/kpi-snapshots-valor-celda.js'),
+    j('modules/login-android-arranque.js'),
+    j('modules/login-biometric-android.js'),
+    j('modules/login-biometric-scope.js'),
+    j('modules/ocultar-datos-tenant.js'),
+    j('modules/pdf-blob-open.js'),
+    j('modules/pedido-avance-no-retroceder.js'),
+    j('modules/pedido-detalle-modal-z.js'),
+    j('modules/pedido-materiales-detalle-guard.js'),
+    j('modules/pedido-nuevo-barrio-nominatim.js'),
+    j('modules/pedido-nuevo-guardar-trafo-dist.js'),
+    j('modules/pedido-nuevo-reverse-tras-padron.js'),
+    j('modules/pedido-nuevo-trafo-editable.js'),
+    j('modules/restaurar-datos-tenant.js'),
+    j('modules/tenantNeonUsuario.js'),
+    j('modules/tenantPrincipalApi.js'),
+    j('modules/tenantResolver.js'),
+    j('modules/tenantSessionPolicy.js'),
+    j('modules/tenantSync.js'),
+    j('modules/vaciado-quincenal.js'),
     j('index.min.html'),
     j('styles.css'),
     j('admin-web-responsive.css'),
@@ -256,18 +310,26 @@ function shellAssetUrls() {
 }
 
 async function precacheShellAssets() {
+  // La versión de caché debe cambiar con cada versión del shell. No reutilizar
+  // una caché activa para instalar otra versión del código.
+  const existed = (await caches.keys()).includes(CACHE_SHELL);
   const cache = await caches.open(CACHE_SHELL);
-  await Promise.all(
-    shellAssetUrls().map(async (url) => {
-      try {
-        if (await cache.match(url)) return;
-        const resp = await fetch(url, { cache: 'reload', credentials: 'same-origin' });
-        if (!resp.ok) return;
-        const copy = resp.clone();
-        await cache.put(url, copy);
-      } catch (_) {}
-    })
-  );
+  const results = await Promise.allSettled(shellAssetUrls().map(async (url) => {
+    // Volver a descargar incluso si hay una instalación previa incompleta.
+    const resp = await fetch(url, { cache: 'reload', credentials: 'same-origin' });
+    if (!resp.ok || resp.redirected || resp.type === 'opaque') throw new Error('Recurso shell no disponible');
+    const pathname = new URL(url).pathname;
+    const mime = (resp.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase();
+    if ((/\.(m?js)$/i.test(pathname) && !['text/javascript','application/javascript','application/x-javascript','text/ecmascript','application/ecmascript'].includes(mime)) ||
+        (/\.css$/i.test(pathname) && mime !== 'text/css') ||
+        (/\.html$/i.test(pathname) && mime !== 'text/html')) throw new Error('Tipo de recurso shell inválido');
+    await cache.put(url, resp);
+  }));
+  if (results.some(result => result.status === 'rejected')) {
+    // No borrar una caché preexistente que pudiera ser usada por otra instancia.
+    if (!existed) await caches.delete(CACHE_SHELL);
+    throw new Error('Precarga de shell incompleta');
+  }
 }
 
 async function cacheFirstShell(request) {
@@ -314,8 +376,10 @@ async function networkFirstShell(request) {
 
 // No se precargan regiones: las teselas se solicitan solo al navegar el mapa.
 self.addEventListener('install', event => {
-  self.skipWaiting();
-  event.waitUntil(precacheShellAssets());
+  event.waitUntil((async () => {
+    await precacheShellAssets();
+    await self.skipWaiting();
+  })());
 });
 
 // ── ACTIVATE: limpiar versiones anteriores ────────────────────
@@ -324,7 +388,7 @@ self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
       .then(keys => Promise.all(
-        keys.filter(k => !keep.has(k)).map(k => caches.delete(k))
+        keys.filter(k => k.startsWith('pmg-shell-v') && !keep.has(k)).map(k => caches.delete(k))
       ))
       .then(() => self.clients.claim())
   );

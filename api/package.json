@@ -58,6 +58,7 @@
   },
   "devDependencies": {
     "@whatsapp-cloudapi/emulator": "^4.2.0",
+    "es-module-lexer": "^2.3.2",
     "supertest": "^7.0.0",
     "vitest": "^4.1.12"
   },

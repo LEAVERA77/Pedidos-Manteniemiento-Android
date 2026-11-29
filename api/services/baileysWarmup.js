@@ -44,6 +44,16 @@ export async function reserveWarmupAttempt(tenantId,{isTrusted=false,transaction
   return {...status,daily_sent:status.daily_sent+1,allowed:true};
  });
 }
+/** Revalida estado y confianza sin incrementar la cuota ya reservada. */
+export async function checkWarmupBeforeSend(tenantId,{isTrusted=false,transaction=withTransaction}={}){
+ validId(tenantId);
+ return transaction(async db=>{
+  const row=await locked(db,tenantId),status=warmupStatus(row,row.server_now);
+  if(status.state==='NOT_CONFIGURED'||status.state==='PAUSED')return {allowed:false,error:'warmup_not_active'};
+  if(status.state==='WARMING'&&status.day<=3&&isTrusted!==true)return {allowed:false,error:'trusted_contacts_only'};
+  return {allowed:true};
+ });
+}
 /** Acciones para invocar solo desde un controlador que revalide administrador y tenant. */
 export async function changeWarmupState(tenantId,action,{transaction=withTransaction}={}){
  validId(tenantId);if(!['activate','pause','resume','force_ready','status'].includes(action))throw Error('Acción inválida');

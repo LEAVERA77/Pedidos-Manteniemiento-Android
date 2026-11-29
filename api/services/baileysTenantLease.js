@@ -1,6 +1,7 @@
 /** Propietario exclusivo por tenant (borrador; aún no integrado al socket). */
 import pg from 'pg';
 import { normalizePgConnectionString } from '../db/pgSslUrl.js';
+import { strictNeonNodeConfig } from '../db/pgStrictNeon.js';
 export async function acquireBaileysTenantLease(tenantId,{
   connectionString=process.env.BAILEYS_COORDINATOR_DATABASE_URL,
   onLost=()=>{}, Client=pg.Client, requireFence=false,
@@ -10,7 +11,9 @@ export async function acquireBaileysTenantLease(tenantId,{
   if(!['postgres:','postgresql:'].includes(url.protocol)||url.hostname.toLowerCase().includes('-pooler'))
     throw new Error('El coordinador necesita conexión PostgreSQL directa, no pooler transaccional');
   if(typeof onLost!=='function')throw new Error('Falta manejador de pérdida de coordinación');
-  const client=new Client({connectionString:normalizePgConnectionString(connectionString),application_name:'gestornova-baileys-coordinator'});
+  const connectionConfig=process.env.PG_STRICT_TLS_ENABLED==='true'
+    ? strictNeonNodeConfig(connectionString) : {connectionString:normalizePgConnectionString(connectionString)};
+  const client=new Client({...connectionConfig,application_name:'gestornova-baileys-coordinator'});
   let state='connecting',notified=false,fence=null;
   const lost=()=>{
     if(state==='releasing'||state==='closed'||state==='lost')return;

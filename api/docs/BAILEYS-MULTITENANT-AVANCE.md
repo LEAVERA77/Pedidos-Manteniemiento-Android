@@ -195,3 +195,98 @@ vías ni efectos externos; hay ventana entre commit y envío, y un proceso antig
 puede ignorar fencing. No usarlo como garantía de entrega única ni habilitar el
 runtime. Las 44 pruebas focales pasaron 250/250 en PostgreSQL local por repo;
 la suite API sin DSN pasó 390, con 121 omitidas por repo. Sin prueba de red real.
+
+## TLS estricto opcional para el driver Node (avance incompleto)
+
+`PG_STRICT_TLS_ENABLED=true` usa configuración explícita en el pool API y el
+coordinador Baileys, con verificación de certificado/nombre y channel binding
+preferido por pg. Acepta solo host Neon, URL sin parámetros alternativos ni
+variables PG auxiliares, y exige `sslmode=verify-full`. Rechaza expresamente
+`channel_binding=require`: el driver JS puede hacer fallback, por lo que no es
+seguro fingir que lo impone. No cambiar la cadena del usuario ni activar el
+flag para eludir esa exigencia. El comportamiento legado, que puede desactivar
+la verificación de certificado, permanece por defecto y sigue siendo inseguro.
+
+Ensayo local con PostgreSQL 17 SCRAM/TLS, CA local inyectada solo en el test,
+Node 22 y pg: certificado/nombre correcto conectó; CA o nombre erróneos fueron
+rechazados. La configuración intencionalmente insegura aceptó ese mismo servidor
+con CA y nombre incorrectos. Este ensayo no usa Neon ni prueba las CA de Render,
+ni comprueba que la conexión haya negociado SCRAM-PLUS. La función está cubierta
+por tests de parsing, pool y coordinador con simulación; no es política integral
+para otras librerías, CLI, versiones antiguas, ni mitiga endpoints SQL arbitrario.
+Hace falta solución revisada que imponga channel binding o un driver que lo soporte,
+prueba real supervisada con rol restringido y migración sin caída. No se activó.
+
+## Actualización parcial de shell offline (WIP)
+
+El SW v299 ensaya impedir la activación cuando falla cualquier precarga de los
+243 recursos enumerados: espera el resultado de todas, rechaza redirecciones y
+respuestas opacas o HTTP no satisfactorias, y solo después llama skipWaiting.
+En un fallo borra la nueva caché parcial si no existía antes; nunca elimina la
+preexistente. En activate limita la limpieza a caches de nombre pmg-shell-v*,
+en vez de borrar caches de otros usos. Cada futura versión del shell debe usar
+un nombre nuevo; no es seguro reutilizar la caché de una versión activa.
+
+Chromium local web/Android: con SW v298 activo se guardó y congeló una operación
+ficticia usando el módulo real de cola de campo; se simuló un 503 en un módulo
+durante la actualización v299, se observó instalación rechazada, permanencia de
+v298 e import offline y cola intacta. Al restaurar red el reintento completó,
+activó v299 y conservó la cola y una caché de otro uso. El caso anterior a la
+corrección activaba la versión parcial y la importación offline fallaba. En el
+ensayo también se observó que una caché antigua podía reaparecer durante el
+relevo; no se promete limpieza inmediata. Tests unitarios simulan caída, cuota,
+redirección y ausencia de recurso. No se comprobó APK/WebView físico, espacio
+insuficiente real, múltiples pestañas en uso ni el flujo completo de sincronización.
+
+La estrategia network-first del SW heredado puede mezclar recursos servidos por
+un despliegue nuevo antes de la activación del SW nuevo. El test no prueba
+integridad de contenido ni servidor que devuelve HTML 200 para un JS ausente;
+se requiere control de versiones/integridad de assets y prueba de despliegue
+real. Exigir 243 recursos puede bloquear actualizaciones si uno falta o cuota
+es insuficiente; dejar la versión anterior es deliberado, pero debe monitorearse.
+No certifica el ciclo completo offline ni autoriza producción.
+
+## Revalidación antes de responder (experimental)
+
+Después de reservar, la cola vuelve a comprobar baja/pausa, confianza y estado
+warm-up sin contabilizar de nuevo; también vuelve a verificar la ventana de
+respuesta, socket y lease antes de enviar. En el runtime configurado, la revisión
+utiliza la misma barrera de fencing que las reservas. Una negativa o error falla
+cerrado; la cuota de reserva ya consumida no se devuelve. Se probó STOP insertado
+entre reserva y revalidación, pausa, baja de confianza, ventana y token obsoleto,
+con PostgreSQL local y socket simulado. No se modificó el camino de recepción de
+STOP que intenta cuarentena al perder lease. Las comprobaciones no son atómicas
+con el envío: un STOP, revocación, relevo o caída pueden ocurrir después de la
+última comprobación. No garantiza STOP, no revoca un efecto de red y no garantiza
+entrega única; falta cola durable y revisión integral de otras vías/procesos.
+
+El test de relevo del fencing ahora espera el evento de desconexión antes de
+solicitar el nuevo lease: pg_terminate_backend puede devolver antes de liberar el
+advisory lock. Antes de corregir la carrera, una ejecución no observó espera de
+fila; posteriormente pasó tres veces por repositorio. Ensayos finales por repo:
+46 archivos focales con PG local, 265/265 aprobadas; API completa sin DSN, 402
+aprobadas y 124 omitidas. Sin Neon, WhatsApp ni dispositivo real.
+
+### Corrección adicional de dependencias del shell (v300)
+
+La precarga de v299 descrita arriba no cubría todo el grafo de imports: el
+análisis con es-module-lexer encontró 53 archivos locales faltantes, algunos
+imports directos de app.js. La versión local v300 agrega esos 53 (296 en total)
+y los ensayos verifican que existen, no hay duplicados, que ambas páginas
+index incluyen sus referencias locales explícitas y que los JS precargados
+incluyen imports locales estáticos y dinámicos literales transitivos. No analiza
+imports calculados, referencias CSS dinámicas, recursos CDN o rutas generadas.
+La instalación comprueba además MIME de JS/CSS/HTML y rechaza por ejemplo HTML
+200 servido en lugar de JS, pero no verifica hashes ni coherencia entre versiones.
+
+En Chromium local se repitió fallo parcial, cola ficticia, reintento y arranque
+offline del módulo real con v300; las cachés ajenas se preservaron. Otro ensayo
+cargó index.html offline sin errores JS y con window.app inicializado, pero NO
+completó el arranque: `/config.json` no estaba disponible offline y las 9
+peticiones externas fueron bloqueadas. El ensayo no suministró el bridge nativo
+de Android. No se debe guardar config.json indiscriminadamente: puede contener
+credenciales y cambiar de destino con operaciones pendientes es riesgoso. Se
+requiere diseñar configuración offline mínima sin secretos, validar origen y
+contexto de cola, y probar interfaz/flujo reales antes de hablar de soporte
+completo. También falta evaluar tamaño, cuota, publicación y MIME reales, además
+de los riesgos de mezclas de versiones y pestañas en uso.

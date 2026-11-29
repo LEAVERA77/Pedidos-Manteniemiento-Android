@@ -22,7 +22,7 @@ describe.skipIf(!dsn)('puente y reservas Baileys en PostgreSQL descartable',()=>
   safety=createBaileysTenantSafety({keyBase64:Buffer.alloc(32,4).toString('base64')});
   policy=createBaileysPolicy({guard:guardStore,safety,resolveTrusted:async()=>true});
   let clock=100000;manager={socketFor:id=>socks[id],assertHeld:vi.fn(async()=>{}),stop:vi.fn(async()=>{})};
-  queue=createBaileysGuard({isReplyWindowOpen:guardStore.isReplyWindowOpen,checkAndReserve:policy.checkAndReserve,
+  queue=createBaileysGuard({isReplyWindowOpen:guardStore.isReplyWindowOpen,checkAndReserve:policy.checkAndReserve,checkBeforeSend:policy.checkBeforeSend,
    assertLease:manager.assertHeld,sleep:async ms=>{clock+=ms},now:()=>clock,random:()=>0});
   bridge=createBaileysTenantInbound({manager,guardStore,queue,extractText:m=>m.message.conversation,isStop:t=>t==='STOP',recordStop:safety.recordStop,pauseTenant:safety.pauseTenant,
    buildPayload:async()=>({}),handleBot:async(_payload,tenant,{sendReply,senderDigits})=>sendReply({tenantId:tenant,toDigits:senderDigits,bodyText:'respuesta'})});

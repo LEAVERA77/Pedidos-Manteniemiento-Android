@@ -3,7 +3,7 @@ import express from 'express';
 import request from 'supertest';
 const st=vi.hoisted(()=>({user:{id:1,rol:'admin'}, usuarios:[], pedidos:[], notifs:[], failNotif:false, auditable:true}));
 vi.mock('../services/fcmPush.js',()=>({sendFcmToUsuario:vi.fn(async()=>({sent:1})),upsertFcmToken:vi.fn()}));
-vi.mock('../middleware/auth.js',()=>({authWithTenantHost:(req,_res,next)=>{req.user=st.user;req.tenantId=1;req.businessTypeFilterEnabled=true;req.activeBusinessType='electricidad';next();},adminOnly:(req,res,next)=>req.user.rol==='admin'?next():res.status(403).json({error:'Requiere rol administrador'})}));
+vi.mock('../middleware/auth.js',()=>({authMiddleware:(_req,res)=>res.status(401).json({error:'No se prueba campo en este archivo'}),authWithTenantHost:(req,_res,next)=>{req.user=st.user;req.tenantId=1;req.businessTypeFilterEnabled=true;req.activeBusinessType='electricidad';next();},adminOnly:(req,res,next)=>req.user.rol==='admin'?next():res.status(403).json({error:'Requiere rol administrador'})}));
 vi.mock('../utils/tenantScope.js',()=>({pedidosTableHasTenantIdColumn:async()=>true,usuariosTenantColumnName:async()=> 'tenant_id',tableHasColumn:async(_t,col)=>col==='asignado_por_id'&&st.auditable}));
 vi.mock('../utils/businessScope.js',()=>({pushPedidoBusinessFilter:async(req,p)=>{p.push(req.activeBusinessType);return ` AND (business_type = $${p.length} OR business_type IS NULL)`},rubroEfectivoParaTipos:()=>'',pedidosHasBusinessTypeColumn:async()=>true}));
 vi.mock('../db/neon.js',()=>({query:vi.fn(async()=>({rows:[]})), pool:{},withTransaction:async fn=>{

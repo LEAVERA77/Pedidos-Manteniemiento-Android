@@ -64,15 +64,17 @@ describe.skipIf(!dsn)('fencing experimental PG para estado de autenticación',()
   }
  });
  it('relevo espera transacción anterior y bloquea la escritura del token viejo',async()=>{
-  let a,b,clientA,clientB,unblock,ready;const entered=new Promise(r=>{ready=r}),hold=new Promise(r=>{unblock=r});
+  let a,b,clientA,clientB,unblock,ready,notifyLost;const entered=new Promise(r=>{ready=r}),hold=new Promise(r=>{unblock=r}),lost=new Promise(r=>{notifyLost=r});
   const tagA='gn_fence_a_'+randomBytes(8).toString('hex'),tagB='gn_fence_b_'+randomBytes(8).toString('hex');
   class ClientA extends pg.Client{constructor(o){super({...o,application_name:tagA});clientA=this}}
   class ClientB extends pg.Client{constructor(o){super({...o,application_name:tagB});clientB=this}}
   let oldWork,newPending;
   try{
-   a=await lease(1,{Client:ClientA});oldWork=fenced(a.fence,async db=>{await db.query("INSERT INTO test_fence_writes VALUES(1,'antes')");ready();await hold});await entered;
+   a=await lease(1,{Client:ClientA,onLost:notifyLost});oldWork=fenced(a.fence,async db=>{await db.query("INSERT INTO test_fence_writes VALUES(1,'antes')");ready();await hold});await entered;
    const target=await pool.query('SELECT pid FROM pg_stat_activity WHERE pid=$1 AND application_name=$2 AND datname=current_database()',[clientA.processID,tagA]);expect(target.rows).toHaveLength(1);
-   await pool.query('SELECT pg_terminate_backend($1)',[clientA.processID]);newPending=lease(1,{Client:ClientB});
+   await pool.query('SELECT pg_terminate_backend($1)',[clientA.processID]);
+   let timeout;try{await Promise.race([lost,new Promise((_,rej)=>{timeout=setTimeout(()=>rej(Error('coordinador no se cerró')),3000)})])}finally{clearTimeout(timeout)}
+   newPending=lease(1,{Client:ClientB});
    const until=Date.now()+3000;let waiting=false;
    while(Date.now()<until){if(clientB?.processID){const r=await pool.query('SELECT wait_event_type FROM pg_stat_activity WHERE pid=$1 AND application_name=$2',[clientB.processID,tagB]);if(r.rows[0]?.wait_event_type==='Lock'){waiting=true;break}}await new Promise(r=>setTimeout(r,20))}
    expect(waiting).toBe(true);unblock();await oldWork;b=await newPending;expect(BigInt(b.fence.generation)).toBe(BigInt(a.fence.generation)+1n);
@@ -96,6 +98,20 @@ describe.skipIf(!dsn)('fencing experimental PG para estado de autenticación',()
    const correct=await useFencedPostgresTenantAuthState(1,{...options,fence:b.fence});
    await correct.saveCreds();expect((await pool.query('SELECT count(*)::int AS n FROM baileys_tenant_auth')).rows[0].n).toBe(1);
   }finally{await a?.release();await b?.release()}
+ });
+ it('revalidación final también rechaza una generación superada',async()=>{
+  const {createBaileysPolicy}=await import('../services/baileysPolicy.js');
+  const {createBaileysTenantSafety}=await import('../services/baileysTenantSafety.js');
+  const safety=createBaileysTenantSafety({keyBase64:Buffer.alloc(32,7).toString('base64')});let owner;
+  try{
+   owner=await lease(2);await pool.query('INSERT INTO baileys_warmup_state(tenant_id,warmup_forced_ready) VALUES(2,TRUE)');
+   const policy=createBaileysPolicy({guard:{checkAndReserve:async()=>({allowed:true})},safety,resolveTrusted:async()=>true,
+    transactionForTenant:(_id,work)=>fenced(owner.fence,work)});
+   const params={tenantId:2,jid:'5493436980000@s.whatsapp.net'};
+   expect((await policy.checkBeforeSend(params)).allowed).toBe(true);
+   await pool.query('UPDATE baileys_tenant_fence SET generation=generation+1 WHERE tenant_id=2');
+   await expect(policy.checkBeforeSend(params)).rejects.toThrow(/obsoleto/);
+  }finally{await owner?.release()}
  });
  it('runtime real simulado rechaza reserva con fencing obsoleto antes de enviar',async()=>{
   const {createBaileysTenantRuntime}=await import('../services/baileysTenantRuntime.js');

@@ -3,8 +3,8 @@
  * transaccional y conexión/socket exclusivamente coordinados antes de integrarse.
  * No garantiza entrega ni inmunidad a bloqueos; jamás reintenta un resultado incierto.
  */
-export function createBaileysGuard({checkAndReserve,isReplyWindowOpen,assertLease,sleep,now=Date.now,random=Math.random,maxQueue=250}={}) {
-  if([checkAndReserve,isReplyWindowOpen,assertLease].some(f=>typeof f!=='function'))throw Error('Faltan verificadores seguros');
+export function createBaileysGuard({checkAndReserve,checkBeforeSend,isReplyWindowOpen,assertLease,sleep,now=Date.now,random=Math.random,maxQueue=250}={}) {
+  if([checkAndReserve,checkBeforeSend,isReplyWindowOpen,assertLease].some(f=>typeof f!=='function'))throw Error('Faltan verificadores seguros');
   const wait=sleep || (ms=>new Promise(resolve=>setTimeout(resolve,ms)));
   const queues=new Map();
   const jitter=()=>2500+Math.floor(random()*3001);
@@ -51,6 +51,13 @@ export function createBaileysGuard({checkAndReserve,isReplyWindowOpen,assertLeas
       }
       // Cuotas agotadas fallan cerrado: quien llama decide si informa al usuario.
       if(!allowed?.allowed)return {ok:false,error:allowed?.error||'rate_limit'};
+      if(sock!==getSocket())return {ok:false,error:'socket_changed'};
+      await assertLease(tenantId);
+      // La baja/pause o la confianza pueden haber cambiado desde la reserva.
+      // Esta lectura reduce la ventana, pero no es atómica con la red.
+      const finalCheck=await checkBeforeSend({tenantId,jid,automatic});
+      if(!finalCheck?.allowed)return {ok:false,error:finalCheck?.error||'safety_unavailable'};
+      if(!await isReplyWindowOpen({tenantId,jid,automatic}))return {ok:false,error:'outside_reply_window_or_muted'};
       if(sock!==getSocket())return {ok:false,error:'socket_changed'};
       await assertLease(tenantId);
       tried=true;
