@@ -41,6 +41,21 @@ describe('gestor de sesiones Baileys multi-tenant',()=>{
   s.ev.emit('call',[{status:'offer',id:'call1',from:'1234567890@s.whatsapp.net'}]);await tick();
   expect(onInbound).toHaveBeenCalledTimes(1);expect(onInbound.mock.calls[0][0].tenantId).toBe(1);expect(s.rejectCall).toHaveBeenCalledTimes(1);
  });
+ it('no descarta un evento capturado activo antes del microtask de entrada',async()=>{
+  const {manager,sockets,onInbound}=fixture();await manager.start(1);const s=sockets[0];
+  s.ev.emit('connection.update',{connection:'open'});await tick();
+  const msg={key:{remoteJid:'1234567890@s.whatsapp.net'},message:{conversation:'STOP'}};
+  s.ev.emit('messages.upsert',{type:'notify',messages:[msg]});const stopping=manager.stop(1);await stopping;await tick();
+  expect(onInbound).toHaveBeenCalledWith({tenantId:1,socket:s,message:msg,observedWhileActive:true});
+  // Eventos emitidos después de invalidar el socket no se aceptan.
+  s.ev.emit('messages.upsert',{type:'notify',messages:[msg]});await tick();expect(onInbound).toHaveBeenCalledTimes(1);
+ });
+ it('stop concurrente es idempotente y start durante el cierre no adquiere otro lease',async()=>{
+  const {manager,auths,leases,sockets}=fixture();await manager.start(1);let done;const hold=new Promise(r=>{done=r});
+  auths[0].flush.mockImplementationOnce(()=>hold);const one=manager.stop(1),two=manager.stop(1);
+  expect((await manager.start(1)).status).toBe('stopping');expect(leases).toHaveLength(1);expect(sockets).toHaveLength(1);
+  done();await Promise.all([one,two]);expect(manager.status(1).status).toBe('stopped');expect(auths[0].flush).toHaveBeenCalledTimes(1);expect(leases[0].release).toHaveBeenCalledTimes(1);
+ });
  it('stop durante carga de estado no crea socket después de detenerse',async()=>{
   let resume;const blocked=new Promise(r=>{resume=r}),made=vi.fn(async()=>{throw Error('no debería crear socket')});
   const m=createBaileysTenantManager({acquireLease:async()=>({assertHeld:async()=>{},release:async()=>{}}),

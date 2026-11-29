@@ -305,3 +305,64 @@ garantiza recepción ni persistencia de STOP si el socket ya se invalidó o la
 base no está disponible. Una transacción que ya obtuvo el lock puede completar
 antes del relevo; el bot, otros writes y red aún no quedan todos protegidos.
 No activar el runtime ni conectar WhatsApp; no garantiza entrega única.
+
+
+## Libro experimental de un intento por evento de entrada
+
+Se preparó `baileys_tenant_delivery_ledger.sql` y el adaptador
+`baileysDeliveryLedger.js`. No se ejecutó la migración ni se inicia el runtime.
+El runtime experimental acepta inyectar el libro solo si las transacciones de
+fencing están habilitadas. Con el adaptador activado, antes de cada envío reserva
+transaccionalmente por tenant y HMAC del teléfono normalizado y del ID de evento
+entrante; una segunda reserva para esa clave se rechaza incluso después de
+reiniciar. El libro no guarda teléfono, ID ni cuerpo en claro. Un resultado de
+`sendMessage` se marca `transport_returned`; no significa que el destinatario
+lo haya recibido ni leído. La cola revalida nuevamente STOP/pausa, confianza,
+ventana, socket y lease tras reclamar. El comportamiento sin el libro sigue
+siendo el anterior; no está habilitado por defecto.
+
+Es una política conservadora de **máximo un intento de respuesta por evento**:
+puede bloquear respuestas múltiples legítimas, y ante caída o denegación tras
+reservar puede dejar una respuesta sin enviar. Jamás se reintenta automáticamente
+una reserva existente; requiere diseño de resolución manual, atención al usuario,
+retención y auditoría antes de usar. Una caída después del envío o fallo al marcar
+produce resultado incierto. Cambiar la clave HMAC, normalización, ID recibido,
+perder/restaurar la tabla, usar copias desfasadas, conexiones fuera del runtime
+o versiones anteriores puede permitir duplicados. No se implementa limpieza;
+su crecimiento, privacidad, respaldo y rotación necesitan un plan. El lease y
+los locks solo cercan las transacciones de BD, no el transporte: STOP o relevo
+pueden ocurrir después de la última comprobación. No garantiza recepción de STOP,
+entrega, orden o exactamente una vez; no iniciar el runtime ni vincular WhatsApp.
+
+Prueba local por repositorio: 25 pruebas aprobadas de libro, cola y fencing,
+incluidas reclamaciones concurrentes, tenant/canonicalización, lease obsoleto,
+recreación de cola, fallo incierto, STOP observado, y runtime con socket simulado.
+No se probó WhatsApp real, Neon ni reinicio de un proceso remoto.
+
+
+### STOP observado al cambiar el socket — WIP
+
+El gestor ya no descarta en el microtask un evento que aceptó mientras el
+socket estaba activo. Si al procesarlo cambió el socket o falló el lease, el
+puente rechaza entradas ordinarias; para un STOP capturado activo intenta
+persistir la baja sin depender del token anterior, intenta cuarentena durable y
+detiene el tenant local. Un LID no resuelto o fallo al guardar también intenta
+cuarentena y detiene el socket. La lógica es conservadora: una baja tardía puede detener un socket
+nuevo del mismo tenant. `stop` es idempotente bajo llamadas concurrentes y
+`start` mientras se detiene no adquiere un lease nuevo. Se necesita control
+administrativo y UX antes de convertir esa decisión en comportamiento operativo.
+
+Pruebas locales con socket simulado y PG muestran que STOP observado antes de
+invalidación se guarda después de perder lease, que LID o fallo intentan
+cuarentena, y que entradas ordinarias obsoletas no ejecutan el bot. No captura
+eventos que WhatsApp no entregó o que llegaron ya con el socket inactivo; una
+caída de proceso o de BD puede impedir tanto guardar STOP como pausa. No hace
+atómica la revocación con una llamada de red ya en curso. No garantiza que una
+baja nunca se pierda ni que nunca se responda después de STOP, y no autoriza
+iniciar el runtime.
+
+Validación ampliada por repositorio: suite API con PostgreSQL local descartable
+594 aprobadas y 7 omitidas; 6 de las omitidas se ejecutaron aparte en otras
+tres bases locales dedicadas y aprobaron (una prueba permanece omitida). Se
+corrió Chromium local con dos pestañas tres veces por repo. Esto no sustituye
+las pruebas y revisiones de producción indicadas arriba.

@@ -171,4 +171,25 @@ describe.skipIf(!dsn)('fencing experimental PG para estado de autenticación',()
   }finally{await runtime.stop(1)}
  });
 
+ it('STOP capturado antes de perder el lease se persiste tras invalidar socket',async()=>{
+  const {createBaileysTenantRuntime}=await import('../services/baileysTenantRuntime.js');
+  const {createBaileysTenantSafety}=await import('../services/baileysTenantSafety.js');
+  const safety=createBaileysTenantSafety({keyBase64:Buffer.alloc(32,19).toString('base64')});let signalLost;
+  const socket={ev:new EventEmitter(),ws:{close:vi.fn()},sendMessage:vi.fn(async()=>({id:'simulado'}))};
+  const runtime=createBaileysTenantRuntime({guardStore:{recordInbound:async()=>({accepted:true,respond:true}),isReplyWindowOpen:async()=>true,checkAndReserve:async()=>({allowed:true})},safety,
+   resolveTrusted:async()=>true,managerDependencies:{acquireLease:(id,onLost)=>{signalLost=onLost;return lease(id,{onLost})},
+    loadAuth:async()=>({state:{creds:{},keys:{get:async()=>({}),set:async()=>{}}},saveCreds:async()=>{},flush:async()=>{}}),makeSocket:async()=>socket,makeQr:async()=>''},
+   extractText:m=>m.message.conversation,isStop:t=>t==='STOP',buildPayload:async()=>({}),handleBot:async()=>{throw Error('No debe ejecutar bot')},fencePolicyTransactions:true,
+  });
+  const jid='5493436987777@s.whatsapp.net';
+  try{
+   await runtime.start(2);socket.ev.emit('connection.update',{connection:'open'});await vi.waitFor(()=>expect(runtime.status(2).status).toBe('connected'));
+   socket.ev.emit('messages.upsert',{type:'notify',messages:[{key:{remoteJid:jid},message:{conversation:'STOP'}}]});signalLost();
+   await vi.waitFor(async()=>expect((await safety.status(2)).reason).toBe('stop_unverified'));
+   expect((await safety.checkForSend({tenantId:2,jid})).error).toBe('tenant_safety_paused');
+   expect((await pool.query('SELECT count(*)::int n FROM baileys_tenant_optout WHERE tenant_id=2')).rows[0].n).toBeGreaterThan(0);
+   expect(socket.sendMessage).not.toHaveBeenCalled();expect(socket.ws.close).toHaveBeenCalled();
+  }finally{await runtime.stop(2)}
+ });
+
 });

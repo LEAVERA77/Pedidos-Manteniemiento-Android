@@ -17,9 +17,12 @@ export function createBaileysTenantInbound({manager,guardStore,queue,handleBot,b
   await manager.stop(tenantId);
   return persisted;
  }
- async function onInbound({tenantId,socket,message}){
-  if(!Number.isSafeInteger(tenantId)||tenantId<1||tenantId>2147483647||!socket||manager.socketFor(tenantId)!==socket||message?.key?.fromMe)
+ async function onInbound({tenantId,socket,message,observedWhileActive=false}){
+  if(!Number.isSafeInteger(tenantId)||tenantId<1||tenantId>2147483647||!socket||message?.key?.fromMe)
    return {accepted:false,reason:'invalid_context'};
+  // Solo eventos capturados por el gestor mientras el socket estaba activo
+  // pueden procesar una baja tras el cambio de socket.
+  if(manager.socketFor(tenantId)!==socket&&!observedWhileActive)return {accepted:false,reason:'invalid_context'};
   const raw=String(message?.key?.remoteJid||'');
   const phoneJid=/^\d{8,22}(?::\d{1,3})?@s\.whatsapp\.net$/.test(raw);
   const lidJid=/^\d{8,22}(?::\d{1,3})?@lid$/.test(raw);
@@ -31,12 +34,28 @@ export function createBaileysTenantInbound({manager,guardStore,queue,handleBot,b
   text=text.trim();
   try{
    const stopRequested=isStop(text);
+   // Este camino no acepta mensajes ordinarios, ni confía en el viejo lease.
+   // Ante duda se intenta preservar la baja y se detiene el tenant local.
+   const preserveObservedStop=async()=>{
+    if(lidJid){const persisted=await quarantine(tenantId,'unresolved_stop');return {accepted:false,reason:persisted?'unresolved_stop':'pause_unavailable'};}
+    try{await recordStop({tenantId,jid});}
+    catch(_){const persisted=await quarantine(tenantId,'stop_unverified');return {accepted:false,reason:persisted?'stop_persistence_failed':'pause_unavailable'};}
+    const paused=await quarantine(tenantId,'stop_unverified');
+    return paused?{accepted:true,reason:'stop_recorded_after_socket_change'}:{accepted:false,reason:'pause_unavailable'};
+   };
+   if(manager.socketFor(tenantId)!==socket){
+    if(stopRequested&&observedWhileActive)return preserveObservedStop();
+    return {accepted:false,reason:'invalid_context'};
+   }
    try{await manager.assertHeld(tenantId)}catch(e){
-    // Si no podemos registrar una baja, al menos detener la instancia local.
+    if(stopRequested&&observedWhileActive)return preserveObservedStop();
     if(stopRequested)await quarantine(tenantId,'stop_unverified');
     throw e;
    }
-   if(manager.socketFor(tenantId)!==socket)return {accepted:false,reason:'socket_changed'};
+   if(manager.socketFor(tenantId)!==socket){
+    if(stopRequested&&observedWhileActive)return preserveObservedStop();
+    return {accepted:false,reason:'socket_changed'};
+   }
    // Una baja no debe ser descartada por falta de timestamp, ID, spam o mute.
    if(stopRequested){
     // Sin teléfono verificable no se puede registrar una baja segura: cerrar.

@@ -11,12 +11,13 @@ import {withBaileysTenantFence} from './baileysTenantFence.js';
 import {withTransaction} from '../db/neon.js';
 
 export function createBaileysTenantRuntime({managerDependencies,guardStore,safety,resolveTrusted,buildPayload,
- extractText,isStop,handleBot,sleep,now,random,fencePolicyTransactions=false,transaction=withTransaction}={}){
+ extractText,isStop,handleBot,sleep,now,random,fencePolicyTransactions=false,deliveryLedger=null,transaction=withTransaction}={}){
  if(!managerDependencies || !guardStore || !safety ||
     [handleBot,buildPayload,extractText,isStop,resolveTrusted,guardStore.recordInbound,guardStore.isReplyWindowOpen,
      safety.recordStop,safety.pauseTenant,safety.checkForSend].some(f=>typeof f!=='function'))
   throw Error('Dependencias del motor Baileys incompletas');
- if(typeof fencePolicyTransactions!=='boolean'||typeof transaction!=='function')throw Error('Configuración de fencing inválida');
+ if(typeof fencePolicyTransactions!=='boolean'||typeof transaction!=='function' ||
+    (deliveryLedger!==null&&(!fencePolicyTransactions||typeof deliveryLedger.claim!=='function'||typeof deliveryLedger.markTransportReturned!=='function')))throw Error('Configuración de fencing inválida');
  let bridge;
  const manager=createBaileysTenantManager({...managerDependencies,onInbound:args=>bridge.onInbound(args)});
  const transactionForTenant=fencePolicyTransactions
@@ -27,7 +28,11 @@ export function createBaileysTenantRuntime({managerDependencies,guardStore,safet
   isReplyWindowOpen:args=>guardStore.isReplyWindowOpen(args),
   checkAndReserve:args=>policy.checkAndReserve(args),
   checkBeforeSend:args=>policy.checkBeforeSend(args),
-  assertLease:id=>manager.assertHeld(id),sleep,now,random,
+  assertLease:id=>manager.assertHeld(id),
+  ...(deliveryLedger?{
+   claimDelivery:args=>deliveryLedger.claim({...args,transaction:work=>transactionForTenant(args.tenantId,work)}),
+   markTransportReturned:args=>deliveryLedger.markTransportReturned({...args,transaction:work=>transactionForTenant(args.tenantId,work)}),
+  }:{}),sleep,now,random,
  });
  // Ventanas de entrada, deduplicación y mute también deben pertenecer a la
  // generación vigente. STOP y cuarentena permanecen fuera de esta barrera.

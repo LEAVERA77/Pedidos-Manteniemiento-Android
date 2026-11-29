@@ -93,7 +93,9 @@ export function createBaileysTenantManager({acquireLease,loadAuth,makeSocket,mak
     // El puente debe verificar el lease. No comprobarlo aquí primero: ante un
     // STOP y fallo de lease, el puente necesita intentar cuarentena durable.
     // Todos los adaptadores onInbound deben fallar cerrado por sí mismos.
-    Promise.resolve().then(async()=>{if(active())await onInbound({tenantId:id,socket:sock,message});}).catch(()=>{});
+    // Se capturó mientras estaba activo. El puente rechaza entradas ordinarias
+    // obsoletas, pero intenta conservar STOP aun si cambia antes del microtask.
+    Promise.resolve().then(async()=>{await onInbound({tenantId:id,socket:sock,message,observedWhileActive:true});}).catch(()=>{});
    }
   });
   sock.ev.on('call',calls=>{
@@ -102,7 +104,7 @@ export function createBaileysTenantManager({acquireLease,loadAuth,makeSocket,mak
   });
  }
  async function start(id){
-  const s=current(id);if(s.starting)return s.starting;
+  const s=current(id);if(s.stopping||s.status==='stopping')return status(id);if(s.starting)return s.starting;
   if(['connecting','connected','qr_ready','reconnecting'].includes(s.status))return status(id);
   s.starting=(async()=>{
    const generation=++s.generation;s.status='acquiring';
@@ -116,7 +118,11 @@ export function createBaileysTenantManager({acquireLease,loadAuth,makeSocket,mak
   })();
   try{return await s.starting}finally{s.starting=null;}
  }
- async function stop(id){const s=current(id);s.status='stopping';invalidate(s);try{await s.auth?.flush()}catch(_){}await release(s);s.status='stopped';return status(id);}
+ async function stop(id){
+  const s=current(id);if(s.stopping)return s.stopping;
+  s.stopping=(async()=>{s.status='stopping';invalidate(s);try{await s.auth?.flush()}catch(_){}await release(s);s.status='stopped';return status(id);})();
+  try{return await s.stopping}finally{s.stopping=null;}
+ }
  function socketFor(id){const s=current(id);return s.status==='connected'?s.socket:null;}
  async function assertHeld(id){const s=current(id);if(!s.lease||s.status!=='connected')throw Error('Socket no disponible');await s.lease.assertHeld();if(!s.lease||s.status!=='connected')throw Error('Socket no disponible');}
  function fenceFor(id){

@@ -70,6 +70,26 @@ describe('puente experimental de entrada Baileys',()=>{
   expect(f.manager.stop).toHaveBeenCalledWith(1);expect(f.pauseTenant).toHaveBeenCalledWith({tenantId:1,reason:'stop_unverified'});expect(f.queue.enqueue).not.toHaveBeenCalled();
  });
 
+ it('conserva STOP capturado activo cuando cambia el socket antes o durante la verificación',async()=>{
+  let f=fixture(),task={...f.make('STOP'),observedWhileActive:true};f.setSocket({});
+  expect(await f.bridge.onInbound(task)).toMatchObject({accepted:true,reason:'stop_recorded_after_socket_change'});
+  expect(f.recordStop).toHaveBeenCalledWith({tenantId:1,jid:'5493436980000@s.whatsapp.net'});expect(f.manager.stop).toHaveBeenCalledWith(1);expect(f.handleBot).not.toHaveBeenCalled();
+  f=fixture();task={...f.make('STOP'),observedWhileActive:true};f.manager.assertHeld.mockImplementationOnce(async()=>f.setSocket({}));
+  expect((await f.bridge.onInbound(task)).reason).toBe('stop_recorded_after_socket_change');expect(f.recordStop).toHaveBeenCalledOnce();expect(f.manager.stop).toHaveBeenCalled();
+  f=fixture();task={...f.make('STOP'),observedWhileActive:true};f.manager.assertHeld.mockRejectedValue(Error('lease perdido'));
+  expect((await f.bridge.onInbound(task)).reason).toBe('stop_recorded_after_socket_change');expect(f.recordStop).toHaveBeenCalledOnce();expect(f.manager.stop).toHaveBeenCalled();
+ });
+ it('STOP LID o DB caída en socket cambiado intenta cuarentena y detiene',async()=>{
+  let f=fixture(),task={...f.make('STOP','999999999999@lid'),observedWhileActive:true};f.setSocket(null);
+  expect((await f.bridge.onInbound(task)).reason).toBe('unresolved_stop');expect(f.pauseTenant).toHaveBeenCalledWith({tenantId:1,reason:'unresolved_stop'});expect(f.manager.stop).toHaveBeenCalled();
+  f=fixture();task={...f.make('STOP'),observedWhileActive:true};f.recordStop.mockRejectedValue(Error('db'));f.pauseTenant.mockRejectedValue(Error('db'));f.setSocket(null);
+  expect((await f.bridge.onInbound(task)).reason).toBe('pause_unavailable');expect(f.manager.stop).toHaveBeenCalled();expect(f.queue.enqueue).not.toHaveBeenCalled();
+ });
+ it('evento ordinario capturado que se volvió obsoleto nunca activa bot',async()=>{
+  const f=fixture(),task={...f.make(),observedWhileActive:true};f.setSocket({});
+  expect((await f.bridge.onInbound(task)).reason).toBe('invalid_context');expect(f.recordStop).not.toHaveBeenCalled();expect(f.handleBot).not.toHaveBeenCalled();
+ });
+
  it('si no se puede guardar la pausa cierra el socket y señala bloqueo no durable',async()=>{
   const f=fixture();f.recordStop.mockRejectedValue(Error('db'));f.pauseTenant.mockRejectedValue(Error('db'));
   expect((await f.bridge.onInbound(f.make('STOP'))).reason).toBe('pause_unavailable');

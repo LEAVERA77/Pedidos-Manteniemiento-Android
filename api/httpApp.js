@@ -6,6 +6,7 @@ import { query } from "./db/neon.js";
 import { requestContextMiddleware, logApiError } from "./middleware/requestContext.js";
 import authRoutes from "./routes/auth.js";
 import pedidosRoutes from "./routes/pedidos.js";
+import pedidosResumenSeguroRoutes from "./routes/pedidosResumenSeguro.js";
 import direccionesRoutes from "./routes/direcciones.js";
 import usuariosRoutes from "./routes/usuarios.js";
 import directorioNombresRoutes from "./routes/directorioNombres.js";
@@ -268,6 +269,7 @@ export function createHttpApp() {
   app.use("/api/setup", setupWizardRoutes);
   app.use("/api/geocode", geocodeNominatimRoutes);
   app.use("/api/calles-normalizadas", callesNormalizadasRoutes);
+  app.use("/api/pedidos-resumen-seguro", pedidosResumenSeguroRoutes);
   app.use("/api/pedidos", pedidosRoutes);
   app.use("/api/incidencias", incidenciasRoutes);
   app.use("/api/evento-corte-masivo", eventoCorteMasivoRoutes);

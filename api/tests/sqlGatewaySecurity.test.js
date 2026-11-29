@@ -157,6 +157,22 @@ describe("Seguridad — Gateway SQL centralizado (/api/sql) y recuperación de c
     finally { if(previous!==undefined)process.env.API_SESION_ESTADO_ENABLED=previous; }
   });
 
+  it("monta el resumen experimental cerrado por defecto sin consultar DB", async () => {
+    const previous = process.env.PEDIDOS_RESUMEN_API_ENABLED;
+    delete process.env.PEDIDOS_RESUMEN_API_ENABLED;
+    try {
+      for (const suffix of ["resumen", "resumen/", "RESUMEN"]) {
+        const r = await request(createHttpApp()).get(`/api/pedidos-resumen-seguro/${suffix}`).expect(503);
+        expect(r.headers['cache-control']).toContain('no-store');
+      }
+      await request(createHttpApp()).post('/api/pedidos-resumen-seguro/pagina').send({}).expect(503);
+      expect(mockQuery).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env.PEDIDOS_RESUMEN_API_ENABLED;
+      else process.env.PEDIDOS_RESUMEN_API_ENABLED = previous;
+    }
+  });
+
   it.each(["true", " TRUE "])("cierra ambas rutas de SQL libre con modo Baileys %s aun sin flag SQL", async (value) => {
     const previousMode = process.env.BAILEYS_MULTITENANT_ENABLED;
     const previousSql = process.env.SQL_GATEWAY_DISABLED;

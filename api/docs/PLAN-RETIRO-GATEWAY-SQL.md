@@ -120,3 +120,125 @@ una API idempotente y acotada, implementar reconciliación durable/aislamiento
 por usuario y tenant y ensayar recuperación, cuota, proceso muerto y cambios
 de sesión en dispositivo. La nueva comprobación puede detener sincronizaciones
 que antes seguían; comprobar primero y preservar cualquier cola real.
+
+
+## Resumen de pedidos experimental, sin cliente ni corte
+
+`GET /api/pedidos-resumen-seguro/resumen` está montado, pero cerrado salvo que
+`PEDIDOS_RESUMEN_API_ENABLED` sea exactamente `true`. **No activar**. No se
+cambió `cargarPedidos`, `norm`, cachés, cola ni Service Worker; la aplicación
+sigue usando SQL heredado y el resumen **no lo sustituye**. Sin parámetros ni
+SQL de cliente, exige JWT firmado con usuario y tenant explícitos, y revalida
+en el mismo snapshot de PostgreSQL el usuario activo, cliente activo, rol,
+pertenencia, rubro activo y asignación. Admin/administrador ve el tenant y
+rubro activos; técnico/supervisor solo pedidos explícitamente asignados a él.
+Son reglas conservadoras experimentales, **no** autorización aprobada ni
+comportamiento equivalente a los filtros legacy: por ejemplo, supervisor no
+ve todos y pedidos creados pero no asignados no se incluyen. Ignora preferencias
+de visualización del cliente. Las coordenadas son datos sensibles y se requiere
+validar su exposición por rol. No devuelve descripción, cliente, teléfono,
+fotos, firmas ni `SELECT *`; incluye únicamente ID, número, fecha, estado,
+avance, prioridad, tipo, distribuidor, coordenadas y ID asignado. `no-store`;
+no usar como persistencia offline.
+
+Requiere columnas `usuarios.id/tenant_id` (o `cliente_id`), activo y rol; `clientes.id/activo/active_business_type`; y `pedidos.tenant_id`,
+`business_type` y los campos enumerados en la ruta. Se presupone unicidad y
+tipos apropiados de IDs y consistencia de la base, no verificados en Neon.
+Un rubro activo desconocido, esquema ausente, fallo de BD o campo mayor a
+1024 bytes causa error sin listado; registros accesibles con rubro nulo o
+no reconocido causan 409. No infiere tenant de pedidos históricos sin tenant
+y no afirma que todos los pedidos legacy sean visibles; requiere inventario
+y saneamiento supervisado. Devuelve hasta 500 filas y como máximo 2 MB de JSON;
+501 o más o demasiado contenido falla cerrado, sin truncar. El resumen completo no implementa
+paginación, y ninguna ruta tiene timeout ni índices propios: inspeccionar planes y costos en datos
+representativos antes de habilitar. Los límites no impiden que PostgreSQL
+descomprima o lea datos grandes para evaluarlos.
+
+Autorización y lectura comparten un snapshot por sentencia, no locks ni
+revocación instantánea: una respuesta iniciada antes de una baja o cambio de
+asignación puede completarse después. No cubre el gateway, otras rutas,
+réplicas obsoletas, solicitudes en vuelo, conservación del trabajo offline,
+rubros sin normalizar ni exposición en clientes. Hacen falta contrato de
+producto, paginación consistente, permisos aprobados, esquema y datos reales
+revisados de forma segura, migración offline y pruebas de compatibilidad antes
+de conectarlo, desplegarlo o considerar un corte del gateway.
+
+Los ensayos con JWT y middleware de la ruta real usan exclusivamente una base PostgreSQL
+local aleatoria con datos ficticios y la eliminan; comprueban aislamiento entre
+dos tenants/rubros, roles, asignaciones, cambios entre solicitudes, campos
+privados, flags, esquema faltante, límite y errores. También se comprueba el
+montaje desactivado en la app HTTP completa con BD simulada. Ningún ensayo
+verifica producción, Neon, dispositivo o privacidad integral.
+
+En cada repositorio: 32 pruebas focales aprobadas (10 con PostgreSQL local
+descartable); suite API sin DSN: 441 aprobadas y 145 omitidas. Las omitidas
+no son pruebas aprobadas.
+
+
+### Paginación por clave WIP (no es snapshot)
+
+`POST /api/pedidos-resumen-seguro/pagina` comparte el flag cerrado y el
+contrato restrictivo del resumen. Acepta únicamente `{}` o `{ "cursor": "…" }`
+en JSON: devuelve hasta 100 filas por ID descendente, `next_cursor` o null y
+`snapshot_consistente: false`. El cursor vence a los 10 minutos, va firmado
+con una clave derivada con dominio propio, y está ligado al usuario, entidad,
+rol y rubro; cada página revalida actividad, pertenencia, rol, rubro y
+asignación en su sentencia. Los IDs deben ser enteros positivos de 32 bits.
+No contiene los pedidos, pero sí identificadores y contexto codificados, NO
+cifrados: no registrarlo, tratarlo como dato sensible, usar HTTPS. Una rotación
+de JWT_SECRET invalida los cursores. El servidor no acepta filtros ni IDs
+arbitrarios a través de este contrato. No se añadieron índices ni timeouts.
+
+Esto es navegación **en vivo**, no un snapshot ni un listado consistente: entre
+páginas pueden cambiar asignaciones, altas o bajas, por lo que pueden faltar
+resultados o aparecer nuevos por debajo del cursor. Incluso si `next_cursor`
+es null, nunca se debe interpretar como inventario completo estable ni usar
+para reemplazar o borrar caché offline. Requiere otra estrategia de snapshot y
+reconciliación antes de integrar en `cargarPedidos` o retirar SQL. Siguen
+pendientes aprobación de permisos, privacidad y validación del esquema e
+índices reales. No habilitar el flag ni conectar a datos productivos.
+
+Pruebas adicionales locales por repo: 34 focales aprobadas en total (12 con
+PG/JWT reales); cursor alterado, vencido, cruzado y tras cambio de rol/rubro;
+esquema y cuenta; demostración de cambios entre páginas. No prueban Neon,
+producción ni funcionalidad offline.
+
+
+### Primitiva experimental IndexedDB para diarios de campo
+
+Se agregó `modules/offline-trabajo-campo-idb.js` como prototipo independiente;
+no está importado por la aplicación, no migra `localStorage`, no está en la
+precarga del SW y no reemplaza ni modifica la cola actual. Es asincrónico y
+usa transacciones IndexedDB por operación: índice único por usuario, tenant,
+rubro y pedido; verifica que base, copia y eventos anteriores no se reescriban;
+congela y compara el contenido completo antes de eliminar tras una confirmación
+coincidente. Dos pestañas que compiten por crear o editar un diario no deberían
+sobrescribir silenciosamente el trabajo ganador. Los registros corruptos no se
+convierten en lista vacía. Las APIs de lectura requieren contexto explícito.
+
+NO es una frontera de autorización: cualquier JavaScript del mismo origen o
+un usuario con acceso al dispositivo puede leer o manipular IndexedDB, y el
+almacenamiento NO está cifrado ni protegido contra limpieza/evicción del
+navegador. La confirmación debe provenir de una respuesta autenticada y
+validada por el llamador; la estructura no demuestra por sí misma que provenga
+del servidor. No prueba que los eventos sean válidos; se deben usar además las
+validaciones del diario y del servidor. No migra ni borra SQL legado ni diarios
+pendientes, no gestiona destinos de API, cambios de identidad, identidad de
+instalación, cuota ni multi-dispositivo, y no concede idempotencia al servidor.
+No integrar ni activar hasta diseñar transición con inventario, respaldo,
+recuperación de fallos y consentimiento, persistencia, seguridad del dispositivo
+y pruebas reales de WebView/APK; el bloqueo previo por WebCrypto/configuración
+offline sigue pendiente.
+
+Ensayo manual con Chromium local, dos pestañas del mismo origen, por repo:
+creaciones y ediciones concurrentes, congelado, confirmación y contextos
+separados, cierre/reapertura y corrupción conservada. Guion
+`api/tests/manual/offlineCampoIdb.chromium.mjs`; requiere Playwright externo.
+No es prueba de corte de energía, espacio agotado, almacenamiento persistente,
+navegadores reales, APK ni integración con la cola y endpoint existentes.
+
+Validación ampliada por repositorio: suite API con PostgreSQL local descartable
+594 aprobadas y 7 omitidas; 6 de las omitidas se ejecutaron aparte en otras
+tres bases locales dedicadas y aprobaron (una prueba permanece omitida). Se
+corrió Chromium local con dos pestañas tres veces por repo. Esto no sustituye
+las pruebas y revisiones de producción indicadas arriba.
