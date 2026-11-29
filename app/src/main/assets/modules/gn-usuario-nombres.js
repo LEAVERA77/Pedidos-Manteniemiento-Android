@@ -6,9 +6,28 @@
 
 /** @type {Map<string, string>} */
 const _nombresPorId = new Map();
+let _generacion = 0;
+let _sesionDirectorio;
+function sincronizarSesionDirectorio() {
+    try {
+        const d = window.__gnUsuarioNombresDeps?.();
+        if (!d?.usarDirectorioApi?.()) return;
+        const sesion = d.tokenSesion?.() || null;
+        if (_sesionDirectorio !== sesion) {
+            _sesionDirectorio = sesion;
+            _nombresPorId.clear();
+            _generacion++;
+        }
+    } catch (_) { /* No resolver nombres de una sesión anterior. */
+        _sesionDirectorio = null;
+        _nombresPorId.clear();
+        _generacion++;
+    }
+}
 
 export function gnResetUsuarioNombresMap() {
     _nombresPorId.clear();
+    _generacion++;
 }
 
 /**
@@ -17,6 +36,7 @@ export function gnResetUsuarioNombresMap() {
  */
 export function gnNombreUsuarioPorId(id) {
     if (id == null || id === '') return null;
+    sincronizarSesionDirectorio();
     const sid = String(id);
     try {
         const u = window.app?.usuariosCache?.find((x) => String(x.id) === sid);
@@ -75,6 +95,26 @@ async function fetchNombresNeon(ids) {
             : null;
     if (!getDeps) return;
     const d = getDeps();
+    if (d?.usarDirectorioApi?.()) {
+        // Nunca volver al gateway ante error de la API experimental.
+        if (d.modoOffline?.() || typeof d.fetchDirectorioNombres !== 'function') return;
+        const missing = [...new Set(ids)].filter((id) => !gnNombreUsuarioPorId(id));
+        if (!missing.length) return;
+        const gen = _generacion;
+        try {
+            const rows = await d.fetchDirectorioNombres(missing);
+            sincronizarSesionDirectorio();
+            if (gen !== _generacion || !Array.isArray(rows)) return;
+            const solicitados = new Set(missing.map(String));
+            for (const row of rows) {
+                const sid = String(row?.id);
+                if (!solicitados.has(sid)) continue;
+                const n = String(row.nombre || row.email || '').trim();
+                if (n) _nombresPorId.set(sid, n);
+            }
+        } catch (_) { /* Mantener identificador visible, sin fallback SQL. */ }
+        return;
+    }
     if (!d?.neonOk?.() || d.modoOffline?.() || !d.sqlReady?.() || typeof d.sqlSimple !== 'function') return;
     const esc = typeof d.esc === 'function' ? d.esc : (v) => String(v);
     const missing = ids.filter((id) => !gnNombreUsuarioPorId(id));

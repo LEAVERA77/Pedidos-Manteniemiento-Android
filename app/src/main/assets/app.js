@@ -15,6 +15,7 @@ import './modules/canvas-2d-willread-patch.js';
 import {
     createApiSqlGatewayClient,
     wrapSqlExecutorWithClientCache,
+    fuentesConexionNeon,
 } from './modules/gn-sql-cache-client.js';
 
 import {
@@ -258,6 +259,7 @@ import {
     exportarPedidosExcelAdminDeferred,
 } from './modules/app-admin-panel-deferred.js';
 import { gnResetUsuarioNombresMap } from './modules/gn-usuario-nombres.js';
+import { crearDirectorioUsuariosApi } from './modules/directorio-usuarios-api.js';
 import { setInformesEstadisticasPdfCaptureDeps } from './modules/informes-estadisticas-pdf-capture.js';
 import {
     setInformesEstadisticasPrintDeps,
@@ -1153,8 +1155,11 @@ async function initNeonImpl() {
     }
     if (navigator.onLine !== false) window.__gnNeonFastOfflineAndroid = false;
 
-    const apiBase = getApiBaseUrl();
-    const directCs = String(window.APP_CONFIG?.neon?.connectionString || '').trim();
+    const { apiBase, directConnectionString: directCs } = fuentesConexionNeon({
+        apiBase: getApiBaseUrl(),
+        directConnectionString: window.APP_CONFIG?.neon?.connectionString,
+        bloquearDirecto: window.APP_CONFIG?.app?.bloquearNeonDirecto,
+    });
 
     if (!apiBase && !directCs) {
         console.warn('[neon] Falta api.baseUrl en config.json');
@@ -7008,8 +7013,36 @@ async function sqlWhereDistribuidoresPorTenantOUsadosEnPedidos() {
     }
 }
 
+// Opt-in separado: mientras el resto de la aplicación no migre, el gateway sigue siendo necesario.
+let _directorioUsuariosApi;
+function directorioUsuariosApi() {
+    if (!_directorioUsuariosApi) _directorioUsuariosApi = crearDirectorioUsuariosApi({
+        contexto: () => ({ usuario: app.u?.id, tenant: tenantIdActual(), token: getApiToken() }),
+        asegurarToken: asegurarJwtApiRest,
+        solicitar: async token => {
+            const r = await fetch(apiUrl('/api/directorio/activos'), {
+                headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
+            });
+            if (!r.ok) throw new Error('Directorio de usuarios no disponible');
+            return (await r.json()).rows;
+        },
+        aplicar: rows => { app.usuariosCache = rows; },
+        vaciar: () => { app.usuariosCache = null; },
+        normalizarRol: normalizarRolStr,
+    });
+    return _directorioUsuariosApi;
+}
+function usarDirectorioUsuariosApi() {
+    return window.APP_CONFIG?.app?.directorioUsuariosApi === true;
+}
+
 /** Lista de usuarios para mapas / asignación / nombres — siempre acotada al tenant actual si la columna existe. */
 async function refrescarUsuariosCacheDesdeNeon() {
+    if (usarDirectorioUsuariosApi()) {
+        if (modoOffline || !getApiBaseUrl() || !app.u) return;
+        await directorioUsuariosApi().refrescar();
+        return;
+    }
     if (!NEON_OK || modoOffline || !_sql) return;
     try {
         await sqlSimple('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS telefono_whatsapp VARCHAR(32)');
@@ -7021,7 +7054,10 @@ async function refrescarUsuariosCacheDesdeNeon() {
 }
 
 async function asegurarNombreUsuariosParaFiltros() {
-    if (!NEON_OK || modoOffline || !app.u || !_sql) return;
+    if (usarDirectorioUsuariosApi()) {
+        if (modoOffline || !app.u || !getApiBaseUrl()) return;
+        directorioUsuariosApi().sincronizar();
+    } else if (!NEON_OK || modoOffline || !app.u || !_sql) return;
     if (app.usuariosCache && app.usuariosCache.length) return;
     try {
         await refrescarUsuariosCacheDesdeNeon();
@@ -15593,6 +15629,21 @@ if (typeof window !== 'undefined') {
     window.__gnUsuarioNombresDeps = () => ({
         neonOk: () => NEON_OK,
         modoOffline: () => !!modoOffline,
+        usarDirectorioApi: () => window.APP_CONFIG?.app?.directorioNombresApi === true,
+        tokenSesion: () => getApiToken(),
+        fetchDirectorioNombres: async (ids) => {
+            if (modoOffline || !getApiBaseUrl() || !(await asegurarJwtApiRest())) return [];
+            const token = getApiToken();
+            if (!token) return [];
+            const resp = await fetch(apiUrl('/api/directorio/nombres'), {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ids }),
+            });
+            if (!resp.ok || getApiToken() !== token) return [];
+            const data = await resp.json();
+            return getApiToken() === token ? data.rows : [];
+        },
         sqlReady: () => typeof _sql !== 'undefined' && !!_sql,
         sqlSimple,
         esc,
@@ -17450,6 +17501,7 @@ function invalidarCachesMultitenantSesionYOAdminUI() {
         } catch (_) {}
         try {
             app.usuariosCache = null;
+            _directorioUsuariosApi?.invalidar();
             gnResetUsuarioNombresMap();
         } catch (_) {}
         const listaUb = document.getElementById('lista-ubicaciones');

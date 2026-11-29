@@ -6,15 +6,16 @@
 import {withTransaction} from '../db/neon.js';
 import {reserveWarmupAttempt} from './baileysWarmup.js';
 
-export function createBaileysPolicy({guard,safety,resolveTrusted,transaction=withTransaction,warmup=reserveWarmupAttempt}={}) {
+export function createBaileysPolicy({guard,safety,resolveTrusted,transaction=withTransaction,transactionForTenant=null,warmup=reserveWarmupAttempt}={}) {
  if(!guard || typeof guard.checkAndReserve!=='function' || !safety || typeof safety.checkForSend!=='function' || typeof resolveTrusted!=='function' ||
-    typeof transaction!=='function' || typeof warmup!=='function') throw Error('Dependencias de política incompletas');
+    typeof transaction!=='function' || (transactionForTenant!==null && typeof transactionForTenant!=='function') || typeof warmup!=='function') throw Error('Dependencias de política incompletas');
  class Denied extends Error {
   constructor(result){super('Reserva denegada');this.result=result;}
  }
  async function checkAndReserve({tenantId,jid,automatic=true}) {
   try {
-   return await transaction(async db=>{
+   const run=transactionForTenant ? work=>transactionForTenant(tenantId,work) : transaction;
+   return await run(async db=>{
     const sameTransaction=fn=>fn(db);
     const limit=await guard.checkAndReserve({tenantId,jid,automatic,transaction:sameTransaction});
     if(!limit?.allowed)throw new Denied(limit || {allowed:false,error:'guard_unavailable'});

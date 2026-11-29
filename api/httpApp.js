@@ -8,6 +8,8 @@ import authRoutes from "./routes/auth.js";
 import pedidosRoutes from "./routes/pedidos.js";
 import direccionesRoutes from "./routes/direcciones.js";
 import usuariosRoutes from "./routes/usuarios.js";
+import directorioNombresRoutes from "./routes/directorioNombres.js";
+import estadoSesionRoutes from "./routes/estadoSesion.js";
 import clientesRoutes from "./routes/clientes.js";
 import clientesFinalesRoutes from "./routes/clientesFinales.js";
 import distribuidoresRoutes from "./routes/distribuidores.js";
@@ -272,6 +274,8 @@ export function createHttpApp() {
   app.use("/api/direcciones", direccionesRoutes);
   app.use("/api/tenant-operativa", tenantOperativaSettingsRoutes);
   app.use("/api/infra-afectados", infraAfectadosRoutes);
+  app.use("/api/directorio", directorioNombresRoutes);
+  app.use("/api/sesion", estadoSesionRoutes);
   app.use("/api/usuarios", usuariosRoutes);
   app.use("/api/clientes", clientesRoutes);
   app.use("/api/clientes-finales", clientesFinalesRoutes);

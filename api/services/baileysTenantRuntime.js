@@ -7,16 +7,22 @@ import {createBaileysTenantManager} from './baileysTenantManager.js';
 import {createBaileysGuard} from './baileysGuard.js';
 import {createBaileysPolicy} from './baileysPolicy.js';
 import {createBaileysTenantInbound} from './baileysTenantInbound.js';
+import {withBaileysTenantFence} from './baileysTenantFence.js';
+import {withTransaction} from '../db/neon.js';
 
 export function createBaileysTenantRuntime({managerDependencies,guardStore,safety,resolveTrusted,buildPayload,
- extractText,isStop,handleBot,sleep,now,random}={}){
+ extractText,isStop,handleBot,sleep,now,random,fencePolicyTransactions=false,transaction=withTransaction}={}){
  if(!managerDependencies || !guardStore || !safety ||
     [handleBot,buildPayload,extractText,isStop,resolveTrusted,guardStore.recordInbound,guardStore.isReplyWindowOpen,
      safety.recordStop,safety.pauseTenant,safety.checkForSend].some(f=>typeof f!=='function'))
   throw Error('Dependencias del motor Baileys incompletas');
- const policy=createBaileysPolicy({guard:guardStore,safety,resolveTrusted});
+ if(typeof fencePolicyTransactions!=='boolean'||typeof transaction!=='function')throw Error('Configuración de fencing inválida');
  let bridge;
  const manager=createBaileysTenantManager({...managerDependencies,onInbound:args=>bridge.onInbound(args)});
+ const transactionForTenant=fencePolicyTransactions
+  ? (tenantId,work)=>withBaileysTenantFence({fence:manager.fenceFor(tenantId),transaction,work})
+  : null;
+ const policy=createBaileysPolicy({guard:guardStore,safety,resolveTrusted,transactionForTenant});
  const queue=createBaileysGuard({
   isReplyWindowOpen:args=>guardStore.isReplyWindowOpen(args),
   checkAndReserve:args=>policy.checkAndReserve(args),

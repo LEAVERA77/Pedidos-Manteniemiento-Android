@@ -8,6 +8,7 @@ import { BufferJSON, jidNormalizedUser, proto } from '@whiskeysockets/baileys';
 import { withTransaction } from '../db/neon.js';
 import { acquireBaileysTenantLease } from './baileysTenantLease.js';
 import { usePostgresTenantAuthState } from './baileysTenantAuthPostgres.js';
+import { withBaileysTenantFence,validateBaileysFence } from './baileysTenantFence.js';
 
 // La representación legada concatena categoría-id sin escapar. Lista ligada a
 // la versión instalada de Baileys; categorías desconocidas detienen la migración.
@@ -40,11 +41,13 @@ export async function migrateLegacyBaileysSession({tenantId,sessionId,expectedAc
  if(typeof sessionId!=='string'||!sessionId.trim()||sessionId!==sessionId.trim()||sessionId.length>200)throw Error('Sesión legada inválida');
  const expected=accountJid(expectedAccountJid);
  if(!expected||confirmLegacyStopped!==true||confirmBackup!==true)throw Error('Falta confirmar cuenta, parada de procesos o respaldo');
- const lease=await acquireLease(tenantId);
+ const lease=await acquireLease(tenantId,{requireFence:true});
  if(!lease)throw Error('El tenant tiene una sesión activa');
  try {
   await lease.assertHeld();
-  return await transaction(async db=>{
+  validateBaileysFence(lease.fence);
+  if(lease.fence.tenantId!==tenantId)throw Error('Fencing de otro tenant');
+  return await withBaileysTenantFence({fence:lease.fence,transaction,work:async db=>{
    const tenant=await db.query('SELECT id FROM clientes WHERE id=$1 FOR UPDATE',[tenantId]);
    if(!tenant.rows.length)throw Error('Tenant inexistente');
    // No reemplazar nunca un estado nuevo ni crear un destino sobre otro parcial.
@@ -75,15 +78,15 @@ export async function migrateLegacyBaileysSession({tenantId,sessionId,expectedAc
       !creds.signedPreKey?.keyPair||!Number.isSafeInteger(creds.registrationId)||typeof creds.advSecretKey!=='string')
     throw Error('Credenciales inválidas o no coinciden con la cuenta confirmada');
    await lease.assertHeld();
-   const query=(...args)=>db.query(...args),sameTransaction=fn=>fn(db);
-   const dest=await useAuth(tenantId,{query,transaction:sameTransaction});
+   const query=(...args)=>db.query(...args),sameTransaction=fn=>fn(db),assertOwnership=()=>lease.assertHeld();
+   const dest=await useAuth(tenantId,{query,transaction:sameTransaction,assertOwnership});
    for(const key of Object.keys(dest.state.creds))delete dest.state.creds[key];
    for(const [key,value] of Object.entries(creds))Object.defineProperty(dest.state.creds,key,{value,enumerable:true,writable:true,configurable:true});
    await dest.saveCreds();
    if(Object.keys(groups).length)await dest.state.keys.set(groups);
    await dest.flush();
    // Verificar que descifra y que se insertó exactamente el mismo número de filas.
-   const restored=await useAuth(tenantId,{query,transaction:sameTransaction});
+   const restored=await useAuth(tenantId,{query,transaction:sameTransaction,assertOwnership});
    if(accountJid(restored.state.creds.me?.id)!==expected ||
       JSON.stringify(restored.state.creds,BufferJSON.replacer)!==JSON.stringify(creds,BufferJSON.replacer))
     throw Error('Verificación de credenciales importadas falló');
@@ -99,6 +102,6 @@ export async function migrateLegacyBaileysSession({tenantId,sessionId,expectedAc
    }
    await lease.assertHeld();
    return {ok:true,tenantId,rows:count};
-  });
+  }});
  } finally {await lease.release();}
 }

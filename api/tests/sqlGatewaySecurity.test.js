@@ -122,6 +122,63 @@ describe("Seguridad — Gateway SQL centralizado (/api/sql) y recuperación de c
     }
   });
 
+  it("monta el directorio experimental deshabilitado sin autenticar ni consultar DB", async () => {
+    const previous = process.env.DIRECTORIO_NOMBRES_API_ENABLED;
+    delete process.env.DIRECTORIO_NOMBRES_API_ENABLED;
+    try {
+      await request(createHttpApp()).post("/api/directorio/nombres").send({ids:[1]}).expect(503);
+      expect(mockQuery).not.toHaveBeenCalled();
+    } finally {
+      if (previous !== undefined) process.env.DIRECTORIO_NOMBRES_API_ENABLED = previous;
+    }
+  });
+
+  it("directorio de usuarios permanece deshabilitado aunque nombres esté habilitado", async () => {
+    const prevNames = process.env.DIRECTORIO_NOMBRES_API_ENABLED;
+    const prevUsers = process.env.DIRECTORIO_USUARIOS_API_ENABLED;
+    process.env.DIRECTORIO_NOMBRES_API_ENABLED = "true";
+    delete process.env.DIRECTORIO_USUARIOS_API_ENABLED;
+    try {
+      for (const suffix of ["activos", "activos/", "ACTIVOS"])
+        await request(createHttpApp()).get(`/api/directorio/${suffix}`).expect(503);
+      expect(mockQuery).not.toHaveBeenCalled();
+    } finally {
+      if (prevNames === undefined) delete process.env.DIRECTORIO_NOMBRES_API_ENABLED;
+      else process.env.DIRECTORIO_NOMBRES_API_ENABLED = prevNames;
+      if (prevUsers === undefined) delete process.env.DIRECTORIO_USUARIOS_API_ENABLED;
+      else process.env.DIRECTORIO_USUARIOS_API_ENABLED = prevUsers;
+    }
+  });
+
+  it("sonda de sesión está montada y deshabilitada sin efectos de BD", async () => {
+    const previous=process.env.API_SESION_ESTADO_ENABLED;
+    delete process.env.API_SESION_ESTADO_ENABLED;
+    try { await request(createHttpApp()).get('/api/sesion/estado').expect(503);expect(mockQuery).not.toHaveBeenCalled(); }
+    finally { if(previous!==undefined)process.env.API_SESION_ESTADO_ENABLED=previous; }
+  });
+
+  it.each(["true", " TRUE "])("cierra ambas rutas de SQL libre con modo Baileys %s aun sin flag SQL", async (value) => {
+    const previousMode = process.env.BAILEYS_MULTITENANT_ENABLED;
+    const previousSql = process.env.SQL_GATEWAY_DISABLED;
+    process.env.BAILEYS_MULTITENANT_ENABLED = value;
+    process.env.SQL_GATEWAY_DISABLED = "false";
+    try {
+      const token = signToken({ userId: 1, tenant_id: 1, rol: "admin" });
+      const app = createHttpApp();
+      const malicious = "DELETE FROM ubicaciones_usuarios WHERE tenant_id=2";
+      for (const route of ["query", "location"]) {
+        await request(app).post(`/api/sql/${route}`).set("Authorization", `Bearer ${token}`)
+          .send({ query: malicious, noCache: true }).expect(503);
+      }
+      expect(mockQuery).not.toHaveBeenCalled();
+    } finally {
+      if (previousMode === undefined) delete process.env.BAILEYS_MULTITENANT_ENABLED;
+      else process.env.BAILEYS_MULTITENANT_ENABLED = previousMode;
+      if (previousSql === undefined) delete process.env.SQL_GATEWAY_DISABLED;
+      else process.env.SQL_GATEWAY_DISABLED = previousSql;
+    }
+  });
+
   it("rechaza con 401 cualquier consulta a /api/sql/query sin JWT válido", async () => {
     const app = createHttpApp();
     const res = await request(app)

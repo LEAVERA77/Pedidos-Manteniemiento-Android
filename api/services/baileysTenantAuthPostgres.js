@@ -43,19 +43,23 @@ function decrypt(tenant,category,id,row,key) {
  */
 export async function usePostgresTenantAuthState(tenant,{
   keyBase64=process.env.BAILEYS_AUTH_ENCRYPTION_KEY, query=rawQuery, transaction=withTransaction,
+  assertOwnership,
 }={}) {
   const tid=tenantId(tenant),key=encryptionKey(keyBase64);
+  if(typeof assertOwnership!=='function')throw Error('Verificación de coordinación inválida');
   const macKey=Buffer.from(hkdfSync('sha256',key,Buffer.from('gestornova-baileys-auth-v1'),Buffer.from('content-mac'),32));
   let tail=Promise.resolve(),failure=null;
   const schedule=fn=>{
-    const op=tail.then(async()=>{if(failure)throw failure;try{return await fn();}catch(e){failure=e;throw e;}});
+    const op=tail.then(async()=>{if(failure)throw failure;try{await assertOwnership();return await fn();}catch(e){failure=e;throw e;}});
     tail=op.catch(()=>{});return op;
   };
+  await assertOwnership();
   const credsResult=await query('SELECT nonce,ciphertext,auth_tag FROM baileys_tenant_auth WHERE tenant_id=$1 AND category=$2 AND key_id=$3',[tid,'creds','']);
   if(!credsResult.rows.length){
     const partial=await query('SELECT 1 FROM baileys_tenant_auth WHERE tenant_id=$1 LIMIT 1',[tid]);
     if(partial.rows.length)throw new Error('Estado Baileys incompleto; se conserva para revisión.');
   }
+  await assertOwnership();
   const creds=credsResult.rows.length ? decrypt(tid,'creds','',credsResult.rows[0],key) : initAuthCreds();
   if(!creds || typeof creds!=='object' || Array.isArray(creds) || !creds.noiseKey?.private || !creds.noiseKey?.public ||
      !creds.signedIdentityKey?.private || !creds.signedIdentityKey?.public || !creds.signedPreKey?.keyPair ||
@@ -64,6 +68,7 @@ export async function usePostgresTenantAuthState(tenant,{
   async function persist(entries) {
     if(!entries.length)return;
     await transaction(async db=>{
+      await assertOwnership();
       const values=entries.filter(x=>x.data!==null), deletes=entries.filter(x=>x.data===null);
       if(values.length) {
         const enc=values.map(x=>({...x,...encrypt(tid,x.category,x.id,x.data,key,macKey)}));
@@ -76,6 +81,7 @@ export async function usePostgresTenantAuthState(tenant,{
       }
       if(deletes.length) await db.query(`DELETE FROM baileys_tenant_auth WHERE tenant_id=$1 AND (category,key_id) IN
         (SELECT c,i FROM UNNEST($2::text[],$3::text[]) AS x(c,i))`,[tid,deletes.map(x=>x.category),deletes.map(x=>x.id)]);
+      await assertOwnership();
     });
   }
   return {

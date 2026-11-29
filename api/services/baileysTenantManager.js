@@ -18,7 +18,14 @@ export function createBaileysTenantManager({acquireLease,loadAuth,makeSocket,mak
   if(!lease)throw Error('Sin coordinación');
   await lease.assertHeld();
   if(s.generation!==prior||s.lease!==lease)return;
-  const auth=await loadAuth(id);
+  // Los adaptadores de auth deben comprobar el lease al ejecutar operaciones
+  // encoladas; no equivale a fencing transaccional.
+  const assertOwnership=async()=>{
+   if(s.lease!==lease)throw Error('Se perdió la coordinación de Baileys');
+   await lease.assertHeld();
+   if(s.lease!==lease)throw Error('Se perdió la coordinación de Baileys');
+  };
+  const auth=await loadAuth(id,{assertOwnership,fence:lease.fence});
   if(s.generation!==prior||s.lease!==lease)return;
   await lease.assertHeld();
   if(s.generation!==prior||s.lease!==lease)return;
@@ -31,9 +38,12 @@ export function createBaileysTenantManager({acquireLease,loadAuth,makeSocket,mak
   };
   const keys=auth.state?.keys;
   if(!keys||typeof keys.get!=='function'||typeof keys.set!=='function')throw Error('Estado de llaves inválido');
+  const rejectOldSocket=()=>{
+   if(s.generation!==generation || s.lease!==lease)throw Error('Socket Baileys obsoleto');
+  };
   const checkedKeys={...keys,
-   get:async (...args)=>{try{return await keys.get(...args)}catch(e){failPersistence();throw e;}},
-   set:async (...args)=>{try{return await keys.set(...args)}catch(e){failPersistence();throw e;}},
+   get:async (...args)=>{rejectOldSocket();try{return await keys.get(...args)}catch(e){failPersistence();throw e;}},
+   set:async (...args)=>{rejectOldSocket();try{return await keys.set(...args)}catch(e){failPersistence();throw e;}},
   };
   const sock=await makeSocket({tenantId:id,auth:{...auth.state,keys:checkedKeys},browser:['GestorNova Web','Chrome','124.0.0'],syncFullHistory:false});
   if(generation!==s.generation || !s.lease){try{sock.ws?.close?.()}catch(_){};return;}
@@ -109,5 +119,10 @@ export function createBaileysTenantManager({acquireLease,loadAuth,makeSocket,mak
  async function stop(id){const s=current(id);s.status='stopping';invalidate(s);try{await s.auth?.flush()}catch(_){}await release(s);s.status='stopped';return status(id);}
  function socketFor(id){const s=current(id);return s.status==='connected'?s.socket:null;}
  async function assertHeld(id){const s=current(id);if(!s.lease||s.status!=='connected')throw Error('Socket no disponible');await s.lease.assertHeld();if(!s.lease||s.status!=='connected')throw Error('Socket no disponible');}
- return {start,stop,status,socketFor,assertHeld};
+ function fenceFor(id){
+  const s=current(id),fence=s.lease?.fence;
+  if(s.status!=='connected'||!fence||fence.tenantId!==id)throw Error('Fencing del socket no disponible');
+  return fence;
+ }
+ return {start,stop,status,socketFor,assertHeld,fenceFor};
 }

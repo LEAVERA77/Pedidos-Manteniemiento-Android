@@ -67,12 +67,28 @@ describe('gestor de sesiones Baileys multi-tenant',()=>{
   await tick();expect(manager.status(1).status).toBe('persistence_error');
   expect(sockets[0].ws.close).toHaveBeenCalled();expect(leases[0].release).toHaveBeenCalled();expect(timers).toHaveLength(0);
  });
+ it('socket obsoleto no puede iniciar lecturas ni escrituras de llaves',async()=>{
+  const {manager,sockets,leases,auths}=fixture();await manager.start(1);const old=sockets[0];
+  leases[0].onLost();await tick();
+  await expect(old.opts.auth.keys.get('session',['x'])).rejects.toThrow('Socket Baileys obsoleto');
+  await expect(old.opts.auth.keys.set({session:{x:{n:1}}})).rejects.toThrow('Socket Baileys obsoleto');
+  expect(auths[0].state.keys.get).not.toHaveBeenCalled();expect(auths[0].state.keys.set).not.toHaveBeenCalled();
+ });
+ it('provee verificación de propiedad al cargar auth y la revoca al perder lease',async()=>{
+  let ownership,onLost;
+  const manager=createBaileysTenantManager({
+   acquireLease:async(_id,lost)=>{onLost=lost;return {assertHeld:async()=>{},release:async()=>{}}},
+   loadAuth:async(_id,opts)=>{ownership=opts.assertOwnership;return {state:{creds:{},keys:{get:async()=>({}),set:async()=>{}}},saveCreds:async()=>{},flush:async()=>{}}},
+   makeSocket:async()=>({ev:new EventEmitter(),ws:{close:()=>{}}}),makeQr:async()=>'',onInbound:async()=>{},
+  });
+  await manager.start(1);await ownership();onLost();await expect(ownership()).rejects.toThrow(/coordinación/);
+ });
  it('llaves fallidas de un socket antiguo no detienen el socket nuevo',async()=>{
   const {manager,sockets,auths,timers}=fixture();await manager.start(1);const old=sockets[0];
   old.ev.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:408}}}});await tick();
   timers[0].f();await tick();sockets[1].ev.emit('connection.update',{connection:'open'});await tick();
   auths[0].state.keys.get.mockRejectedValue(Error('tardío'));
-  await expect(old.opts.auth.keys.get('session',['x'])).rejects.toThrow('tardío');
+  await expect(old.opts.auth.keys.get('session',['x'])).rejects.toThrow('Socket Baileys obsoleto');
   expect(manager.status(1).status).toBe('connected');expect(sockets[1].ws.close).not.toHaveBeenCalled();
  });
 

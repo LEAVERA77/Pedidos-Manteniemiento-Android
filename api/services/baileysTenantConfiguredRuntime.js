@@ -7,7 +7,7 @@ import makeWASocket, {DisconnectReason} from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import {acquireBaileysTenantLease} from './baileysTenantLease.js';
-import {usePostgresTenantAuthState} from './baileysTenantAuthPostgres.js';
+import {useFencedPostgresTenantAuthState} from './baileysTenantFencedAuth.js';
 import {createBaileysGuardPostgres} from './baileysGuardPostgres.js';
 import {createBaileysTenantSafety} from './baileysTenantSafety.js';
 import {createBaileysTrustedContacts} from './baileysTrustedContacts.js';
@@ -22,12 +22,12 @@ export function createBaileysTenantConfiguredRuntime(){
   throw Error('La configuración experimental de Baileys no está habilitada');
  const guardStore=createBaileysGuardPostgres({enforceSpacing:true}),safety=createBaileysTenantSafety(),trusted=createBaileysTrustedContacts();
  const logger=pino({level:'silent'});
- return createBaileysTenantRuntime({guardStore,safety,resolveTrusted:trusted.isTrusted,
+ return createBaileysTenantRuntime({guardStore,safety,resolveTrusted:trusted.isTrusted,fencePolicyTransactions:true,
   buildPayload:buildTenantBotPayload,extractText:tenantInboundText,isStop:isBaileysBroadcastStop,
   handleBot:handleInboundBaileysTenantPayload,
   managerDependencies:{
-   acquireLease:(tenantId,onLost)=>acquireBaileysTenantLease(tenantId,{onLost}),
-   loadAuth:tenantId=>usePostgresTenantAuthState(tenantId),
+   acquireLease:(tenantId,onLost)=>acquireBaileysTenantLease(tenantId,{onLost,requireFence:true}),
+   loadAuth:(tenantId,{assertOwnership,fence})=>useFencedPostgresTenantAuthState(tenantId,{assertOwnership,fence}),
    makeSocket:({auth,browser,syncFullHistory})=>makeWASocket({auth,browser,syncFullHistory,logger,printQRInTerminal:false}),
    makeQr:qr=>QRCode.toDataURL(qr,{width:300,margin:2}),
    disconnectReasons:DisconnectReason,

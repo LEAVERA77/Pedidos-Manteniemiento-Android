@@ -505,3 +505,11 @@ export async function createApiSqlGatewayClient({
         return `${getApiToken() || ''}:${u?.tenant_id ?? u?.tid ?? ''}:${u?.id ?? ''}`;
     });
 }
+
+/** Política experimental: con API obligatoria nunca intentar Neon directo como fallback. */
+export function fuentesConexionNeon({ apiBase, directConnectionString, bloquearDirecto } = {}) {
+    return {
+        apiBase: String(apiBase || '').trim(),
+        directConnectionString: bloquearDirecto === true ? '' : String(directConnectionString || '').trim(),
+    };
+}

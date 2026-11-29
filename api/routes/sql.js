@@ -3,14 +3,20 @@ import { query as dbQuery } from "../db/neon.js";
 import { authWithTenantHost } from "../middleware/auth.js";
 
 const router = express.Router();
-router.use(authWithTenantHost);
-// Interruptor de emergencia: deshabilita SQL libre hasta migrar a endpoints acotados.
+// SQL libre ejecuta con privilegios del owner: el modo experimental Baileys
+// no debe poder operar con este bypass abierto, aun si falta el flag separado.
+// Esto NO reemplaza el aislamiento de todos los demás endpoints y procesos.
 router.use((_req, res, next) => {
-  if (String(process.env.SQL_GATEWAY_DISABLED || "").trim().toLowerCase() === "true") {
+  const disabled = String(process.env.SQL_GATEWAY_DISABLED || "").trim().toLowerCase() === "true";
+  const tenantMode = String(process.env.BAILEYS_MULTITENANT_ENABLED || "").trim().toLowerCase() === "true";
+  if (disabled || tenantMode) {
     return res.status(503).json({ error: "Gateway SQL deshabilitado por seguridad" });
   }
   return next();
 });
+// Al cerrar el gateway, evitar también la carga del usuario y efectos del
+// contexto de negocio: ninguna petición SQL deshabilitada llega a la BD.
+router.use(authWithTenantHost);
 
 const MAX_SQL_LENGTH = 100_000;
 
