@@ -25,9 +25,12 @@ export function crearAdaptadorCampo({experimental=false,storage=globalThis.local
   if(!promise)promise=Promise.resolve().then(()=>abrir()).catch(e=>{promise=null;throw e});
   return promise;
  }
+ // En modo legacy sin marca se puede comprobar si hay pendientes sin exigir rubro.
+ // Si hay entradas, la operación posterior sí debe validar el contexto original.
+ function anteriores(){return [...leerLegacy(storage),...leerColaCampoV2(storage)];}
  async function lista(c){
-  const anteriores=[...leerLegacy(storage),...leerColaCampoV2(storage)];
-  return experimental||marcada() ? [...anteriores,...await (await repo()).list(c)] : anteriores;
+  const previas=anteriores();
+  return experimental||marcada() ? [...previas,...await (await repo()).list(c)] : previas;
  }
  async function diario(c,p){
   const encontrados=(await lista(c)).filter(d=>mismo(d,c,p));
@@ -68,5 +71,5 @@ export function crearAdaptadorCampo({experimental=false,storage=globalThis.local
    return {confirmados:0,errores:[{pedido_id:'GPS v2',error:'Hay trabajo experimental pendiente o una marca de recuperación; ambas colas se conservan para revisión.'}]};
   return sincronizarLegacy(c,{...options,storage});
  }
- return {lista,diario,agregar,mezclar,sincronizar,bloqueada:()=>!experimental&&marcada()};
+ return {lista,anteriores,diario,agregar,mezclar,sincronizar,bloqueada:()=>!experimental&&marcada()};
 }

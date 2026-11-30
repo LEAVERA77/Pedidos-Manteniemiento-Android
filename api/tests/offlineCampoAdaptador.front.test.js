@@ -8,7 +8,18 @@ const item=(pid=10)=>({tipo:'TRABAJO_CAMPO',usuario_id:7,tenant_id:1,business_ty
 describe('adaptador de UI para campo experimental',()=>{
  it('modo antiguo sin marca no abre IndexedDB',async()=>{
   const s=storage();let opens=0;const a=crearAdaptadorCampo({storage:s,abrir:()=>{opens++;throw Error('no disponible')}});
-  expect(await a.lista(ctx)).toEqual([]);expect(await a.mezclar([],ctx)).toEqual([]);expect(a.bloqueada()).toBe(false);expect(opens).toBe(0);
+  expect(a.anteriores()).toEqual([]);expect(await a.lista(ctx)).toEqual([]);expect(await a.mezclar([],ctx)).toEqual([]);expect(a.bloqueada()).toBe(false);expect(opens).toBe(0);
+ });
+ it('leer pendientes sin contexto no los modifica ni abre IndexedDB',()=>{
+  for(const key of [COLA_CAMPO_KEY,COLA_CAMPO_V2_KEY]){
+   const s=storage(),op=item(),raw=JSON.stringify([op]);s.setItem(key,raw);let opens=0;
+   const a=crearAdaptadorCampo({storage:s,abrir:()=>{opens++;throw Error('no disponible')}});
+   expect(a.anteriores()).toEqual([op]);expect(s.getItem(key)).toBe(raw);expect(opens).toBe(0);
+  }
+ });
+ it('una cola anterior ilegible bloquea la lectura y conserva los bytes',()=>{
+  const s=storage(),raw='{corrupto';s.setItem(COLA_CAMPO_KEY,raw);
+  const a=crearAdaptadorCampo({storage:s});expect(()=>a.anteriores()).toThrow(/no se modificó/);expect(s.getItem(COLA_CAMPO_KEY)).toBe(raw);
  });
  it('marca existente fuerza pausa y permite listar operaciones conservadas',async()=>{
   const s=storage();s.setItem(MARCA_IDB_CAMPO_V2,'1');const op=item();const a=crearAdaptadorCampo({storage:s,abrir:async()=>({list:async()=>[op]})});

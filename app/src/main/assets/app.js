@@ -382,7 +382,8 @@ import { crearAdaptadorCampo } from './modules/offline-trabajo-campo-adaptador.j
 // SOLO laboratorio local. No habilitar hasta resolver actualización/rollback, sesiones antiguas y gateway.
 const CAMPO_GPS100_V2_EXPERIMENTAL = false;
 const adaptadorCampo=crearAdaptadorCampo({experimental:CAMPO_GPS100_V2_EXPERIMENTAL});
-const leerColaCampo=()=>adaptadorCampo.lista(contextoTrabajoCampo());
+const leerColaCampo=()=>CAMPO_GPS100_V2_EXPERIMENTAL || adaptadorCampo.bloqueada()
+    ? adaptadorCampo.lista(contextoTrabajoCampo()) : Promise.resolve(adaptadorCampo.anteriores());
 const diarioParaPedido=(c,p)=>adaptadorCampo.diario(c,p);
 async function agregarTrabajoCampo(c,p,e) {
     const resultado=await adaptadorCampo.agregar(c,p,e);
