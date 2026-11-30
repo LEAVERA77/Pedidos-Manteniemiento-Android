@@ -1,5 +1,5 @@
 // Service worker de Pedidos MG: los mapas usan la caché HTTP normal del navegador.
-const CACHE_SHELL = 'pmg-shell-v302';
+const CACHE_SHELL = 'pmg-shell-v303';
 const CACHE_API   = 'pmg-api-v1';
 const SW_VERSION  = '1.9.5';
 
@@ -306,6 +306,9 @@ function shellAssetUrls() {
     j('modules/offline-trabajo-campo-runtime.js'),
     j('modules/offline-geocerca-100.js'),
     j('modules/offline-trabajo-campo-v2.js'),
+    j('modules/offline-trabajo-campo-idb-v2.js'),
+    j('modules/offline-trabajo-campo-runtime-idb-v2.js'),
+    j('modules/offline-trabajo-campo-adaptador.js'),
     j('offline.js'),
     j('sync-worker.js'),
     j('gestornova-logo.png')

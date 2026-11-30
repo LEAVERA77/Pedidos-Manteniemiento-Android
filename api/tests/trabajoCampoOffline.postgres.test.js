@@ -75,7 +75,7 @@ describe.skipIf(!dsn)('sincronización de campo en PostgreSQL descartable',()=>{
    expect((await client.query('SELECT count(*)::int n FROM trabajo_campo_offline_operaciones')).rows[0].n).toBe(1);
   } finally {if(prior===undefined)delete process.env.CAMPO_GPS100_V2_ENABLED;else process.env.CAMPO_GPS100_V2_ENABLED=prior}
  });
- if(process.env.CAMPO_IDB_BROWSER_PLAYWRIGHT_MODULE) it('Chromium IndexedDB v2 → HTTP → PostgreSQL: respuesta perdida y reintento real',async()=>{
+ if(process.env.CAMPO_IDB_BROWSER_PLAYWRIGHT_MODULE) it('adaptador UI con Chromium IndexedDB → HTTP → PostgreSQL: respuesta perdida y reintento real',async()=>{
   const prior=process.env.CAMPO_GPS100_V2_ENABLED;process.env.CAMPO_GPS100_V2_ENABLED='true';
   let browser,server;
   try {
@@ -89,17 +89,18 @@ describe.skipIf(!dsn)('sincronización de campo en PostgreSQL descartable',()=>{
    const out=await page.evaluate(async(token)=>{
     const browserImport=new Function('url','return import(url)');
     const idb=await browserImport('/modules/offline-trabajo-campo-idb-v2.js');
-    const runtime=await browserImport('/modules/offline-trabajo-campo-runtime-idb-v2.js');
+    const ui=await browserImport('/modules/offline-trabajo-campo-adaptador.js');
     const repo=await idb.abrirColaCampoIdbV2({dbName:'campo-idb-pg-test'});
+    const adapter=ui.crearAdaptadorCampo({experimental:true,abrir:async()=>repo});
     const c={usuario_id:7,tenant_id:1,business_type:'electricidad'},now=Date.now(),fecha=new Date(now).toISOString();
     const p={id:10,tai:7,es:'Asignado',av:0,la:-31.3,ln:-60.1,fasi:'2026-01-01T00:00:00.000Z',fa:null,fotos:[]};
-    const gps={lat:-31.3,lng:-60.1,accuracy:50,timestamp:now-1000,fuente:'gps'},opts={ahora:now};
+    const gps={lat:-31.3,lng:-60.1,accuracy:50,timestamp:now-1000,fuente:'gps'};
     const legacy='[{"tenant_id":1,"pedido_id":999,"congelado":true}]';localStorage.setItem('pmg_trabajo_campo_queue_v1',legacy);
-    await runtime.agregarTrabajoCampoIdbV2(repo,c,p,{tipo:'inicio',fecha,gps},opts);
-    await runtime.agregarTrabajoCampoIdbV2(repo,c,p,{tipo:'cierre',fecha,gps:{...gps,lat:gps.lat+.0003},campos:{trabajo_realizado:'Listo',tecnico_cierre:'Equipo',foto_cierre:null,firma_cliente:null,checklist_seguridad:'{}'}},opts);
+    const started=await adapter.agregar(c,p,{tipo:'inicio',fecha,gps});
+    await adapter.agregar(c,started,{tipo:'cierre',fecha,gps:{...gps,lat:gps.lat+.0003},campos:{trabajo_realizado:'Listo',tecnico_cierre:'Equipo',foto_cierre:null,firma_cliente:null,checklist_seguridad:'{}'}});
     const calls=[];const sync={token,apiUrl:x=>x.replace('/api',''),fetchFn:async(url,opts)=>{calls.push(opts.body);const r=await fetch(url,opts);if(calls.length===1){if(r.status!==201)throw Error('La primera transacción no fue aplicada');throw Error('respuesta perdida');}return r}};
-    const one=await runtime.sincronizarTrabajosCampoIdbV2(repo,c,sync),frozen=(await repo.list(c))[0];
-    const two=await runtime.sincronizarTrabajosCampoIdbV2(repo,c,sync);
+    const one=await adapter.sincronizar(c,sync),frozen=(await repo.list(c))[0];
+    const two=await adapter.sincronizar(c,sync);
     const out={firstErrors:one.errores.length,frozen:frozen?.congelado,confirmed:two.confirmados,remaining:(await repo.list(c)).length,
       sameBody:calls.length===2&&calls[0]===calls[1],legacy:localStorage.getItem('pmg_trabajo_campo_queue_v1')===legacy};
     repo.close();return out;

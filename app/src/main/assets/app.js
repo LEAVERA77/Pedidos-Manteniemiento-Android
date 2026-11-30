@@ -377,24 +377,28 @@ import {
     materialesDetalleFinCarga,
 } from './modules/pedido-materiales-detalle-guard.js';
 import { pollBannerOpinionClienteMejorado, setOpinionBannerWatermarkIso } from './modules/admin-opinion-banner-realtime.js';
-import { actualizarConfigCampo, pedirGpsCampo, diarioParaPedido as diarioLegacy, agregarTrabajoCampo as agregarLegacy, mezclarTrabajosCampo as mezclarLegacy, sincronizarTrabajosCampo as sincronizarLegacy } from './modules/offline-trabajo-campo-runtime.js';
-import { leerColaCampo as leerColaLegacy } from './modules/offline-trabajo-campo-cola.js';
-import { leerColaCampoV2, diarioParaPedidoV2, agregarTrabajoCampoV2, mezclarTrabajosCampoV2, sincronizarTrabajosCampoV2 } from './modules/offline-trabajo-campo-v2.js';
+import { actualizarConfigCampo, pedirGpsCampo } from './modules/offline-trabajo-campo-runtime.js';
+import { crearAdaptadorCampo } from './modules/offline-trabajo-campo-adaptador.js';
 // SOLO laboratorio local. No habilitar hasta resolver actualización/rollback, sesiones antiguas y gateway.
 const CAMPO_GPS100_V2_EXPERIMENTAL = false;
-function leerColaCampo() { return [...leerColaLegacy(),...leerColaCampoV2()]; }
-function diarioParaPedido(c,p) { return diarioLegacy(c,p)||diarioParaPedidoV2(c,p); }
-function agregarTrabajoCampo(c,p,e) {
-    if (!CAMPO_GPS100_V2_EXPERIMENTAL && leerColaCampoV2().some(d=>d.tenant_id===c.tenant_id && Number(d.pedido_id)===Number(p?.id)))
-        throw new Error('Hay trabajo GPS v2 pendiente; se conserva para revisión.');
-    return CAMPO_GPS100_V2_EXPERIMENTAL ? agregarTrabajoCampoV2(c,p,e) : agregarLegacy(c,p,e);
+const adaptadorCampo=crearAdaptadorCampo({experimental:CAMPO_GPS100_V2_EXPERIMENTAL});
+const leerColaCampo=()=>adaptadorCampo.lista(contextoTrabajoCampo());
+const diarioParaPedido=(c,p)=>adaptadorCampo.diario(c,p);
+async function agregarTrabajoCampo(c,p,e) {
+    const resultado=await adaptadorCampo.agregar(c,p,e);
+    const actual=contextoTrabajoCampo();
+    if(actual.usuario_id!==c.usuario_id||actual.tenant_id!==c.tenant_id||actual.business_type!==c.business_type)
+        throw new Error('La sesión cambió. El trabajo guardado se conserva en la cuenta original.');
+    return resultado;
 }
-function mezclarTrabajosCampo(p,c) { return mezclarTrabajosCampoV2(mezclarLegacy(p,c),c); }
-function sincronizarTrabajosCampo(c,o) {
-    if (CAMPO_GPS100_V2_EXPERIMENTAL) return sincronizarTrabajosCampoV2(c,o);
-    if (leerColaCampoV2().length) return Promise.resolve({confirmados:0,errores:[{pedido_id:'GPS v2',error:'Hay trabajo GPS v2 pendiente; ambas colas se conservan para revisión.'}]});
-    return sincronizarLegacy(c,o);
+async function mezclarTrabajosCampo(p,c) {
+    const resultado=await adaptadorCampo.mezclar(p,c);
+    const actual=contextoTrabajoCampo();
+    if(actual.usuario_id!==c.usuario_id||actual.tenant_id!==c.tenant_id||actual.business_type!==c.business_type)
+        throw new Error('La sesión cambió durante la lectura del trabajo local.');
+    return resultado;
 }
+const sincronizarTrabajosCampo=(c,o)=>adaptadorCampo.sincronizar(c,o);
 
 import { registrarFcmTokenSiDisponible } from './modules/fcm-token-registro.js';
 import { initGnFeaturesAdminMounts, refrescarRankingSlaEstadisticas } from './modules/gn-features-bootstrap.js';
@@ -607,7 +611,7 @@ async function sincronizarOffline() {
     sincronizacionOfflineEnCurso = true;
     try {
     let q = offlineQueueVerificada();
-    const hayCampo=esAndroidWebViewMapa() && esTecnicoOSupervisor() && !esAdmin() && leerColaCampo().length > 0;
+    const hayCampo=esAndroidWebViewMapa() && esTecnicoOSupervisor() && !esAdmin() && (await leerColaCampo()).length > 0;
     if (!q.length && !hayCampo) { toast('No hay pedidos offline pendientes', 'info'); return; }
     if (!NEON_OK || !_sql || modoOffline) {
         
@@ -2487,11 +2491,13 @@ function contextoTrabajoCampo() {
         !['electricidad','agua','municipio'].includes(business_type)) throw new Error('Falta identificar usuario, organización o rubro.');
     return {usuario_id,tenant_id,business_type};
 }
-function usarDiarioCampo(p) {
+async function usarDiarioCampo(p) {
     if (!esAndroidWebViewMapa() || !esTecnicoOSupervisor() || esAdmin()) return false;
+    // En el modo experimental, no usar una vía online legacy para editar el mismo pedido.
+    if (CAMPO_GPS100_V2_EXPERIMENTAL || adaptadorCampo.bloqueada()) return true;
     if (modoOffline || !NEON_OK || navigator.onLine === false) return true;
-    if (!leerColaCampo().length) return false;
-    return !!diarioParaPedido(contextoTrabajoCampo(),p?.id);
+    if (!(await leerColaCampo()).length) return false;
+    return !!(await diarioParaPedido(contextoTrabajoCampo(),p?.id));
 }
 function mostrarTrabajoCampo(p) {
     const idx=app.p.findIndex(x=>String(x.id)===String(p.id));
@@ -2510,8 +2516,8 @@ async function syncTrabajoCampo() {
     _gnSyncCampoActivo=true;
     try {
         const context=contextoTrabajoCampo();
-        const pendientes=leerColaCampo().filter(x=>x.usuario_id===context.usuario_id && x.tenant_id===context.tenant_id && x.business_type===context.business_type);
-        if (!pendientes.length) return;
+        const pendientes=(await leerColaCampo()).filter(x=>x.usuario_id===context.usuario_id && x.tenant_id===context.tenant_id && x.business_type===context.business_type);
+        if (!pendientes.length) { if (adaptadorCampo.bloqueada()) toast('Almacenamiento experimental conservado para revisión.', 'warning'); return; }
         if (!getApiToken()) {
             if (Date.now()-_gnAvisoCampoSinSesion>60000) {
                 _gnAvisoCampoSinSesion=Date.now();
@@ -2520,16 +2526,15 @@ async function syncTrabajoCampo() {
             return;
         }
         const r=await sincronizarTrabajosCampo(context,{apiUrl,token:getApiToken()});
-        if (CAMPO_GPS100_V2_EXPERIMENTAL && leerColaLegacy().some(x=>x.usuario_id===context.usuario_id && x.tenant_id===context.tenant_id && x.business_type===context.business_type))
-            r.errores.push({pedido_id:'anterior',error:'El trabajo anterior se conserva para revisión; no se envió automáticamente.'});
         if (r.confirmados) toast(`${r.confirmados} trabajo(s) de campo sincronizado(s)`, 'success');
         if (r.errores.length) toast(`Trabajo pendiente #${r.errores[0].pedido_id}: ${r.errores[0].error}`, 'warning');
         await cargarPedidos({silent:true, omitirSyncCampo:true});
     } catch(e) { toast(`Trabajo de campo pendiente: ${e.message}`, 'warning'); }
     finally { _gnSyncCampoActivo=false; }
 }
-function pintarMaterialesLocales(p,body,esCierre) {
-    const pid=Number(p.id), d=diarioParaPedido(contextoTrabajoCampo(),pid);
+async function pintarMaterialesLocales(p,body,esCierre) {
+    const pid=Number(p.id), d=await diarioParaPedido(contextoTrabajoCampo(),pid);
+    if (esCierre ? !_materialesCierreModalSigueSiendoPedidoActual(p) : !_materialesDetalleSigueSiendoPedidoActual(p)) return;
     const materiales=(d?.eventos || []).filter(x=>x.tipo==='material');
     const items=materiales.map(m=>`<li>${escHtmlPrint(m.descripcion)} · ${escHtmlPrint(String(m.cantidad))} ${escHtmlPrint(m.unidad || '')}</li>`).join('');
     const prefix=esCierre?'cierre-mat':'mat';
@@ -7125,7 +7130,7 @@ async function cargarPedidos(opts) {
         
         app.p = offlinePedidos();
         if (esAndroidWebViewMapa() && esTecnicoOSupervisor() && !esAdmin()) {
-            try { app.p=mezclarTrabajosCampo(app.p,contextoTrabajoCampo()); } catch(e) { toast(e.message,'warning'); }
+            try { app.p=await mezclarTrabajosCampo(app.p,contextoTrabajoCampo()); } catch(e) { toast(e.message,'warning'); }
         }
         render();
         return;
@@ -7178,7 +7183,7 @@ async function cargarPedidos(opts) {
         
         offlinePedidosSave(app.p);
         if (esAndroidWebViewMapa() && esTecnicoOSupervisor() && !esAdmin()) {
-            try { app.p=mezclarTrabajosCampo(app.p,contextoTrabajoCampo()); } catch(e) { toast(e.message,'warning'); }
+            try { app.p=await mezclarTrabajosCampo(app.p,contextoTrabajoCampo()); } catch(e) { toast(e.message,'warning'); }
             void prepararTrabajoCampo();
             if (!opts?.omitirSyncCampo) void syncTrabajoCampo();
         }
@@ -7187,7 +7192,7 @@ async function cargarPedidos(opts) {
         setModoOffline(true);
         app.p = offlinePedidos();
         if (esAndroidWebViewMapa() && esTecnicoOSupervisor() && !esAdmin()) {
-            try { app.p=mezclarTrabajosCampo(app.p,contextoTrabajoCampo()); } catch(err) { toast(err.message,'warning'); }
+            try { app.p=await mezclarTrabajosCampo(app.p,contextoTrabajoCampo()); } catch(err) { toast(err.message,'warning'); }
         }
         toast('Sin conexión — mostrando pedidos en caché', 'info');
     }
@@ -9285,9 +9290,11 @@ initPedidoAvanceModalUI({
     findPedido: (id) => app.p.find((p) => String(p.id) === String(id)),
     onGuardar: async (id, avance) => {
         const pedido=app.p.find(p=>String(p.id)===String(id));
-        if (usarDiarioCampo(pedido)) {
+        let usarCampo;
+        try { usarCampo=await usarDiarioCampo(pedido); } catch(e) { toast(e.message,'error'); return false; }
+        if (usarCampo) {
             try {
-                const local=agregarTrabajoCampo(contextoTrabajoCampo(),pedido,{tipo:'avance',fecha:new Date().toISOString(),avance,fotos:mirarFotosAvanceTemp()});
+                const local=await agregarTrabajoCampo(contextoTrabajoCampo(),pedido,{tipo:'avance',fecha:new Date().toISOString(),avance,fotos:mirarFotosAvanceTemp()});
                 mostrarTrabajoCampo(local);tomarFotosAvanceTemp();
                 toast('Avance guardado en el teléfono; pendiente de sincronización.', 'warning');
                 return true;
@@ -9909,7 +9916,7 @@ async function iniciar(id) {
             toast(gate.message || 'No podés ejecutar este pedido.', 'warning');
             return;
         }
-        let localCampo=usarDiarioCampo(prevGate);
+        let localCampo=await usarDiarioCampo(prevGate);
         if (!localCampo) {
             const geo = await verificarGeocercaAntesIniciarPedido(id);
             if (!geo.ok) {
@@ -9921,7 +9928,7 @@ async function iniciar(id) {
         if (localCampo) {
             const fotos=await solicitarFotosCampoOpcional(id, 'Al poner en ejecución');
             const gps=await pedirGpsCampo();
-            const local=agregarTrabajoCampo(contextoTrabajoCampo(),prevGate,{tipo:'inicio',fecha:new Date().toISOString(),gps,fotos});
+            const local=await agregarTrabajoCampo(contextoTrabajoCampo(),prevGate,{tipo:'inicio',fecha:new Date().toISOString(),gps,fotos});
             mostrarTrabajoCampo(local);
             toast('Inicio guardado en el teléfono; pendiente de sincronización.', 'warning');
             _gnCerrarDetalleORefrescarTrasPonerEnEjecucion(id);
@@ -10150,7 +10157,8 @@ async function refrescarMaterialesEnDetalle(p) {
     if (materialesDetalleDebeOmitirRecarga(p, body)) return;
     if (!materialesDetalleIniciarCarga(pid)) return;
     
-    if (usarDiarioCampo(p)) { try { pintarMaterialesLocales(p,body,false); } catch(e) { body.textContent=e.message; } materialesDetalleFinCarga(pid); return; }
+    try { if (await usarDiarioCampo(p)) { await pintarMaterialesLocales(p,body,false); materialesDetalleFinCarga(pid); return; } }
+    catch(e) { body.textContent=e.message; materialesDetalleFinCarga(pid); return; }
     if (String(p.id).startsWith('off_') || modoOffline || !NEON_OK) {
         body.innerHTML = '<p style="font-size:.8rem;color:var(--tl)">Materiales: requiere conexión a Neon.</p>';
         materialesDetalleFinCarga(pid);return;
@@ -10260,7 +10268,8 @@ async function refrescarMaterialesEnModalCierre(p) {
         return;
     }
     const pid = parseInt(p.id, 10);
-    if (usarDiarioCampo(p)) { try { pintarMaterialesLocales(p,body,true); } catch(e) { body.textContent=e.message; } return; }
+    try { if (await usarDiarioCampo(p)) { await pintarMaterialesLocales(p,body,true); return; } }
+    catch(e) { body.textContent=e.message; return; }
     if (String(p.id).startsWith('off_') || modoOffline || !NEON_OK) {
         body.innerHTML = '<p style="font-size:.8rem;color:var(--tl)">Materiales: requiere conexión a Neon.</p>';
         return;
@@ -10375,8 +10384,8 @@ window.agregarMaterialPedidoDesdeDetalle = async function (pid) {
         return;
     }
     try {
-        if (usarDiarioCampo(p0)) {
-            const local=agregarTrabajoCampo(contextoTrabajoCampo(),p0,{tipo:'material',fecha:new Date().toISOString(),descripcion:d,cantidad:cant,unidad:un});
+        if (await usarDiarioCampo(p0)) {
+            const local=await agregarTrabajoCampo(contextoTrabajoCampo(),p0,{tipo:'material',fecha:new Date().toISOString(),descripcion:d,cantidad:cant,unidad:un});
             mostrarTrabajoCampo(local);toast('Material guardado en el teléfono; pendiente de sincronización.','warning');
             await sincronizarVistaMaterialesPedido(local);return;
         }
@@ -10407,8 +10416,8 @@ window.agregarMaterialPedidoDesdeCierreModal = async function (pid) {
         return;
     }
     try {
-        if (usarDiarioCampo(p0)) {
-            const local=agregarTrabajoCampo(contextoTrabajoCampo(),p0,{tipo:'material',fecha:new Date().toISOString(),descripcion:d,cantidad:cant,unidad:un});
+        if (await usarDiarioCampo(p0)) {
+            const local=await agregarTrabajoCampo(contextoTrabajoCampo(),p0,{tipo:'material',fecha:new Date().toISOString(),descripcion:d,cantidad:cant,unidad:un});
             mostrarTrabajoCampo(local);toast('Material guardado en el teléfono; pendiente de sincronización.','warning');
             await sincronizarVistaMaterialesPedido(local);return;
         }
@@ -11074,10 +11083,10 @@ document.getElementById('cc2').addEventListener('click', async () => {
             checklist_seguridad: checklistJson
         };
         if (telCierre) camposCierre.telefono_contacto = telCierre;
-        if (usarDiarioCampo(pCierre)) {
+        if (await usarDiarioCampo(pCierre)) {
             const gps=CAMPO_GPS100_V2_EXPERIMENTAL ? await pedirGpsCampo() : undefined;
             if (CAMPO_GPS100_V2_EXPERIMENTAL) camposCierre.fecha_cierre=new Date().toISOString();
-            const local=agregarTrabajoCampo(contextoTrabajoCampo(),pCierre,{tipo:'cierre',fecha:camposCierre.fecha_cierre,campos:camposCierre,...(gps ? {gps} : {})});
+            const local=await agregarTrabajoCampo(contextoTrabajoCampo(),pCierre,{tipo:'cierre',fecha:camposCierre.fecha_cierre,campos:camposCierre,...(gps ? {gps} : {})});
             mostrarTrabajoCampo(local);fotoCierreTemp=null;closeAll();
             toast('Cierre guardado en el teléfono; pendiente de sincronización.','warning');return;
         }

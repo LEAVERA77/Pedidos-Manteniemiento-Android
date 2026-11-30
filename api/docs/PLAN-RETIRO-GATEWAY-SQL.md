@@ -431,24 +431,29 @@ envían automáticamente; en el modo legacy previo todavía se sincronizan como 
 servidores. Un cliente anterior que no tenga la ruta nueva debería recibir
 404, no reenviar automáticamente a ruta anterior. GPS, precisión y reloj del
 teléfono son declarativos, no prueba antifraude ni hora confiable. Faltan
-integración de IndexedDB con la interfaz, negociación de versión, reconciliación,
+transición de IndexedDB a producción, negociación de versión, reconciliación,
 coherencia entre réplicas, pruebas de carrera y de dispositivo, inicio online,
 y cierre del gateway antes de activar. No utilizar en producción.
 
 ### Trabajo local adicional, sin activar
 
-El cliente experimental conectado usa una clave localStorage separada; requiere
-GPS en inicio y cierre y acuse de versión 2 sin fallback. Si se activa en este
-prototipo, conserva y pausa los diarios anteriores; no los reconcilia. Al
-apagarlo, la versión actual muestra y pausa su cola v2, pero una versión más
-antigua puede ignorarla. No activar como mecanismo de seguridad.
+La interfaz ahora tiene un adaptador asíncrono conectado a IndexedDB v2
+SOLO bajo el flag experimental apagado. El modo v2 exige GPS de inicio y cierre,
+acuse de versión 2 y no hace fallback a ruta vieja. Al usar IndexedDB escribe una
+marca local antes de crear diarios. Si se apaga el flag en esta versión, la
+marca fuerza pausa para revisión; no borra ni migra nada. Incluso si se vacía
+IndexedDB la marca persiste deliberadamente: falta un proceso seguro para
+reconciliar y rehabilitar el modo anterior. Una versión antigua puede ignorar
+marca y diarios; la marca no es frontera de seguridad.
 
-Se preparó además un repositorio IndexedDB v2 separado con transacciones, CAS,
-unicidad por organización/pedido y runtime asíncrono; no está conectado a la
-interfaz ni migra las colas anteriores. No hay coordinación atómica con
-localStorage o clientes viejos, ni garantía contra evicción, borrado de app o
-scripts del mismo origen. Chromium local probó concurrencia y el camino hasta
-un router HTTP y PostgreSQL descartable, no Android físico.
+El repositorio IndexedDB v2 usa transacciones, CAS y unicidad por
+organización/pedido. El adaptador conserva y pausa las dos colas anteriores,
+y bloquea conflictos entre ellas e IndexedDB: no hay migración ni resolución
+manual terminada. No existe coordinación atómica con localStorage o clientes
+viejos ni garantía contra evicción, borrado de app o scripts del mismo origen.
+Chromium local probó concurrencia, adaptador y el camino a HTTP y PostgreSQL
+con datos ficticios; no hubo prueba completa de la interfaz, Android físico
+ni WebView. No activar como mecanismo de seguridad.
 
 El inicio offline v2 experimental guarda `fecha_inicio` con hora del servidor
 al procesar y `fecha_inicio_offline_dispositivo` con la hora declarada en el

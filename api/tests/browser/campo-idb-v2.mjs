@@ -95,9 +95,33 @@ try{
   return {denied,raw:localStorage.getItem('pmg_trabajo_campo_queue_v1'),count:(await repo.list(c)).length};
  },{c:winner,fecha,gps});
  assert.deepEqual(corruptLegacy,{denied:true,raw:'[{"tenant_id":1}]',count:0});
+ // Adaptador usado por la interfaz: IDB real, legacy pausada, conflictos y pausa tras apagar.
+ const adapted=await a.evaluate(async({c,fecha,gps})=>{
+  const mod=await import('/modules/offline-trabajo-campo-adaptador.js');
+  localStorage.removeItem(mod.MARCA_IDB_CAMPO_V2);
+  localStorage.setItem('pmg_trabajo_campo_queue_v1','[]');localStorage.setItem('pmg_trabajo_campo_queue_gps100_v2','[]');
+  const adapter=mod.crearAdaptadorCampo({experimental:true,abrir:async()=>repo});
+  const p={id:10,tai:c.usuario_id,es:'Asignado',av:0,la:-31.3,ln:-60.1,fasi:'2026-01-01T00:00:00.000Z',fa:null,fotos:[]};
+  let started=await adapter.agregar(c,p,{tipo:'inicio',fecha,gps});
+  const list=(await adapter.mezclar([],c));const shown=list.length===1&&list[0].es==='En ejecución';
+  const record=(await repo.list(c))[0];const old=JSON.stringify([{...record,congelado:true}]);
+  localStorage.setItem('pmg_trabajo_campo_queue_v1',old);
+  let conflict=false;try{await adapter.mezclar([],c)}catch{conflict=true}
+  let calls=0;const sync={token:'ficticio',apiUrl:x=>x,fetchFn:async()=>{calls++;return new Response('{}',{status:404})}};
+  const blocked=await adapter.sincronizar(c,sync);const preserved=localStorage.getItem('pmg_trabajo_campo_queue_v1')===old;
+  localStorage.setItem('pmg_trabajo_campo_queue_v1','[]');
+  started=await adapter.agregar(c,started,{tipo:'cierre',fecha,gps,campos:{trabajo_realizado:'Listo',tecnico_cierre:'Equipo'}});
+  let count=0;sync.fetchFn=async(_u,opt)=>{count++;if(count===1)return new Response('{}',{status:404});const v=JSON.parse(opt.body);return new Response(JSON.stringify({ok:true,geo_version:2,pedido_id:v.pedido_id,operacion_id:v.operacion_id}),{status:200})};
+  const first=await adapter.sincronizar(c,sync),second=await adapter.sincronizar(c,sync);
+  const off=mod.crearAdaptadorCampo({experimental:false,abrir:async()=>repo});let paused=false;
+  try{await off.agregar(c,p,{tipo:'inicio',fecha,gps})}catch{paused=true}
+  return {shown,conflict,blocked:blocked.errores.length,calls,preserved,first:first.errores.length,confirmed:second.confirmados,
+    remaining:(await repo.list(c)).length,marker:localStorage.getItem(mod.MARCA_IDB_CAMPO_V2),paused,disabled:off.bloqueada()};
+ },{c:winner,fecha,gps});
+ assert.deepEqual(adapted,{shown:true,conflict:true,blocked:2,calls:0,preserved:true,first:1,confirmed:1,remaining:0,marker:'1',paused:true,disabled:true});
  // Corrupción: se informa y la transacción de lectura no borra el registro.
  await a.evaluate(()=>new Promise((resolve,reject)=>{const q=indexedDB.open('campo-prueba-aislada');q.onsuccess=()=>{const db=q.result,tx=db.transaction('diarios','readwrite');tx.objectStore('diarios').put({operacion_id:'corrupto',tenant_id:1,usuario_id:7,business_type:'electricidad',pedido_id:99,json:'{'});tx.oncomplete=()=>{db.close();resolve()};tx.onabort=()=>reject(Error('no se pudo inyectar'))}}));
  await assert.rejects(a.evaluate(c=>repo.list(c),c));
  const raw=await a.evaluate(()=>new Promise((resolve,reject)=>{const q=indexedDB.open('campo-prueba-aislada');q.onsuccess=()=>{const db=q.result,tx=db.transaction('diarios');const r=tx.objectStore('diarios').get('corrupto');r.onsuccess=()=>resolve(r.result.json);tx.oncomplete=()=>db.close();tx.onabort=()=>reject(Error('lectura fallida'))}}));
- assert.equal(raw,'{');await context.close();console.log('CHROMIUM: 2 PESTAÑAS, CAS, UNICIDAD, RECARGA, ACUSE, RUNTIME, LEGACY Y CORRUPCIÓN OK');
+ assert.equal(raw,'{');await context.close();console.log('CHROMIUM: 2 PESTAÑAS, CAS, UNICIDAD, RECARGA, ACUSE, ADAPTADOR, LEGACY Y CORRUPCIÓN OK');
 }finally{await browser?.close();await new Promise(r=>server.close(r));}
