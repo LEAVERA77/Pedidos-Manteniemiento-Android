@@ -3,26 +3,11 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import {createHmac} from 'node:crypto';
 import {resolveJwtSecret} from '../utils/jwtSecret.js';
+import {strictId,verificarBearerEstricto} from '../utils/strictBearer.js';
 import {tenantHostMiddleware} from '../middleware/tenantHost.js';
 import {query} from '../db/neon.js';
 
 const router=express.Router();
-function strictId(value){
- if(typeof value!=='string' && typeof value!=='number')return null;
- if(!/^[1-9]\d*$/.test(String(value)))return null;
- const n=Number(value);return Number.isSafeInteger(n)&&n<=2147483647?n:null;
-}
-function verificarBearer(req,res,next){
- try{
-  const match=/^Bearer\s+(\S+)$/i.exec(req.get('Authorization')||'');
-  if(!match)throw Error('sin bearer');
-  const token=jwt.verify(match[1],resolveJwtSecret());
-  const usuarioId=strictId(token?.userId??token?.sub),tenantId=strictId(token?.tenant_id);
-  if(!usuarioId||!tenantId)throw Error('identidad inválida');
-  req.resumenIdentidad={usuarioId,tenantId};req.tenantId=tenantId;
-  next();
- }catch(_){return res.status(401).json({error:'Sesión inválida'});}
-}
 
 const MAX_ROWS=500;
 // No transportar campos arbitrariamente grandes desde PostgreSQL al proceso Node.
@@ -35,9 +20,9 @@ router.use((_req,res,next)=>{
  return process.env.PEDIDOS_RESUMEN_API_ENABLED==='true' ? next() : res.status(503).json({error:'Resumen experimental deshabilitado'});
 });
 // No usa businessContextMiddleware: no debe modificar el selector global WA.
-router.get('/resumen',verificarBearer,tenantHostMiddleware,async(req,res)=>{
+router.get('/resumen',verificarBearerEstricto,tenantHostMiddleware,async(req,res)=>{
  try{
-  const {usuarioId,tenantId}=req.resumenIdentidad;
+  const {usuarioId,tenantId}=req.identidadEstricta;
   if(Object.keys(req.query||{}).length || (req.body!=null && Object.keys(req.body).length))
    return res.status(400).json({error:'No se aceptan filtros ni SQL del cliente'});
   const cols=await query(`SELECT column_name FROM information_schema.columns
@@ -95,11 +80,11 @@ function parseCursor(raw,identity){
  return data;
 }
 // Paginación live, NO snapshot: no sirve por sí sola para reemplazar el caché offline.
-router.post('/pagina',verificarBearer,tenantHostMiddleware,async(req,res)=>{
+router.post('/pagina',verificarBearerEstricto,tenantHostMiddleware,async(req,res)=>{
  try{
   if(Object.keys(req.query||{}).length||!req.body||typeof req.body!=='object'||Array.isArray(req.body)||
      Object.keys(req.body).some(k=>k!=='cursor'))return res.status(400).json({error:'Solicitud inválida'});
-  const identity=req.resumenIdentidad;
+  const identity=req.identidadEstricta;
   let cursor=null;
   try{if(req.body.cursor!=null)cursor=parseCursor(req.body.cursor,identity)}catch(_){return res.status(400).json({error:'Cursor inválido o vencido'});}
   const cols=await query(`SELECT column_name FROM information_schema.columns

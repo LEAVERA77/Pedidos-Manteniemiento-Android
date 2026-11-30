@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { distanciaMetrosHaversine } from './geocercaHaversine.js';
+import { validarEventosGeocerca100 } from './offlineGeocerca100.js';
 
 class CampoError extends Error {
   constructor(status, message, code) { super(message); this.statusCode=status; this.code=code; }
@@ -64,12 +65,13 @@ export function validarDiarioCampo(payload, { usuarioId, tenantId, businessType,
     }
   }
   const canonical={pedido_id:payload.pedido_id,business_type:payload.business_type,base,eventos:payload.eventos};
+  if(payload.geo_version===2)canonical.geo_version=2;
   return { base, estado, avance, inicio, cierre, fechaAvance, materiales, fotos,
     hash:createHash('sha256').update(JSON.stringify(canonical)).digest('hex') };
 }
 
 /** Debe ejecutarse dentro de UNA transacción PostgreSQL; todas las escrituras son parametrizadas. */
-export async function aplicarDiarioCampo(db,payload,contexto,validado) {
+export async function aplicarDiarioCampo(db,payload,contexto,validado,{gps100v2=false}={}) {
   const { usuarioId,tenantId,businessType }=contexto;
   const rsv=await db.query(`INSERT INTO trabajo_campo_offline_operaciones (tenant_id,usuario_id,operacion_id,pedido_id,contenido_hash)
     VALUES ($1,$2,$3,$4,$5) ON CONFLICT (tenant_id,usuario_id,operacion_id) DO NOTHING RETURNING operacion_id`,
@@ -94,7 +96,17 @@ export async function aplicarDiarioCampo(db,payload,contexto,validado) {
       (validado.fechaAvance && !sameUser(p.usuario_avance_id,b.usuario_avance_id)) ||
       (validado.cierre && (!sameUser(p.usuario_cierre_id,b.usuario_cierre_id) || !equalDate(p.fecha_cierre,b.fecha_cierre))))
     conflict('La auditoría o el cierre cambiaron en el servidor; el trabajo se conserva para revisión.');
-  if (validado.inicio) {
+  if (gps100v2) {
+    // No sobreescribir auditoría previa aunque el pedido vuelva a un estado anterior (ABA).
+    if (validado.inicio && (p.fecha_inicio != null || p.fecha_inicio_offline_dispositivo != null || p.usuario_inicio_id != null))
+      conflict('El pedido ya tiene auditoría de inicio; el trabajo se conserva para revisión.');
+    // Dentro del lock y contra las coordenadas actuales del servidor, no solo la copia cliente.
+    const lat=p.lat==null||String(p.lat).trim()===''?NaN:Number(p.lat);
+    const lng=p.lng==null||String(p.lng).trim()===''?NaN:Number(p.lng);
+    const geo=validarEventosGeocerca100({latitudPedido:lat,longitudPedido:lng,eventos:payload.eventos});
+    if(!geo.ok)conflict('La geocerca de inicio o cierre requiere revisión; el trabajo se conserva.');
+  }
+  if (validado.inicio && !gps100v2) {
     const x=await db.query("SELECT to_regclass('public.tenant_geocerca_settings') AS nombre");
     let enabled=true, radius=100;
     if (x.rows[0]?.nombre) {
@@ -132,9 +144,12 @@ export async function aplicarDiarioCampo(db,payload,contexto,validado) {
     firma_cliente=CASE WHEN $10::boolean THEN $15 ELSE firma_cliente END,
     checklist_seguridad=CASE WHEN $10::boolean THEN $16 ELSE checklist_seguridad END,
     telefono_contacto=COALESCE($17,telefono_contacto)
+    ${gps100v2 ? `,fecha_inicio=CASE WHEN $6::boolean THEN statement_timestamp() ELSE fecha_inicio END,
+    fecha_inicio_offline_dispositivo=CASE WHEN $6::boolean THEN $18::timestamptz ELSE fecha_inicio_offline_dispositivo END` : ''}
     WHERE id=$1 AND tenant_id=$2`,[payload.pedido_id,tenantId,validado.estado,validado.avance,validado.fechaAvance,
       !!validado.inicio,usuarioId,!!validado.fotos.length,fotos.join('||'),!!c,c?.trabajo_realizado??null,c?.tecnico_cierre??null,
-      c?.fecha??null,c?.foto_cierre??null,c?.firma_cliente??null,c?.checklist_seguridad??null,c?.telefono_contacto??null]);
+      c?.fecha??null,c?.foto_cierre??null,c?.firma_cliente??null,c?.checklist_seguridad??null,c?.telefono_contacto??null,
+      ...(gps100v2 ? [validado.inicio?.fecha??null] : [])]);
   for (const m of validado.materiales)
     await db.query('INSERT INTO pedido_materiales (pedido_id,descripcion,cantidad,unidad) VALUES ($1,$2,$3,$4)',[payload.pedido_id,m.descripcion,m.cantidad,m.unidad]);
   return { repetida:false,pedido_id:payload.pedido_id };

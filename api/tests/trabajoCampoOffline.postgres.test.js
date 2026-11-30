@@ -28,11 +28,13 @@ describe.skipIf(!dsn)('sincronización de campo en PostgreSQL descartable',()=>{
   await client.query(`CREATE TABLE clientes (id integer primary key, activo boolean, tipo text, active_business_type text); CREATE TABLE usuarios (id integer primary key, tenant_id integer, activo boolean, rol text);`);
   await client.query(`CREATE TABLE pedidos (id integer primary key,tenant_id int,business_type text,tipo_trabajo text,estado text,avance int,tecnico_asignado_id int,
     fecha_asignacion timestamptz,fecha_avance timestamptz,lat double precision,lng double precision,cliente text,
-    usuario_inicio_id int,usuario_avance_id int,usuario_cierre_id int,foto_base64 text,trabajo_realizado text,tecnico_cierre text,
+    usuario_inicio_id int,fecha_inicio timestamptz,usuario_avance_id int,usuario_cierre_id int,foto_base64 text,trabajo_realizado text,tecnico_cierre text,
     fecha_cierre timestamptz,foto_cierre text,firma_cliente text,checklist_seguridad text,telefono_contacto text)`);
   await client.query('CREATE TABLE tenant_geocerca_settings (tenant_id integer primary key,habilitada boolean,radio_metros integer)');
   await client.query("CREATE TABLE pedido_materiales (id serial primary key,pedido_id int REFERENCES pedidos(id),descripcion text NOT NULL CHECK (descripcion <> 'fallar'),cantidad numeric,unidad text)");
   await client.query(readFileSync(new URL('../db/migrations/trabajo_campo_offline_operaciones.sql',import.meta.url),'utf8'));
+  await client.query(readFileSync(new URL('../db/migrations/pedido_inicio_offline_horas_seguras.sql',import.meta.url),'utf8'));
+  await client.query(readFileSync(new URL('../db/migrations/pedido_inicio_offline_horas_seguras.sql',import.meta.url),'utf8'));
   owned=true;
   process.env.DB_CONNECTION=dsn;
   apiDb=await import('../db/neon.js');
@@ -44,6 +46,143 @@ describe.skipIf(!dsn)('sincronización de campo en PostgreSQL descartable',()=>{
   await client.query("INSERT INTO pedidos(id,tenant_id,business_type,estado,avance,tecnico_asignado_id,fecha_asignacion,lat,lng) VALUES(10,1,'electricidad','Asignado',0,7,'2026-01-01',-31.3,-60.1)");
   await client.query('INSERT INTO tenant_geocerca_settings VALUES(1,true,100)');});
  afterAll(async()=>{if(apiDb?.pool)await apiDb.pool.end();if(owned)await client.query('DROP TABLE trabajo_campo_offline_operaciones,pedido_materiales,tenant_geocerca_settings,pedidos,usuarios,clientes');if(client)client.release();if(pool)await pool.end()});
+ it('cliente v2 a HTTP y PostgreSQL: respuesta perdida y reintento idempotente sin borrar legacy',async()=>{
+  const prior=process.env.CAMPO_GPS100_V2_ENABLED;process.env.CAMPO_GPS100_V2_ENABLED='true';
+  try {
+   const v2=await import('../../app/src/main/assets/modules/offline-trabajo-campo-v2.js');
+   const old=await import('../../app/src/main/assets/modules/offline-trabajo-campo-cola.js');
+   const map=new Map(),storage={getItem:k=>map.has(k)?map.get(k):null,setItem:(k,v)=>map.set(k,v)};
+   const legacy=JSON.stringify([{tenant_id:1,usuario_id:7,business_type:'electricidad',pedido_id:999,operacion_id:randomUUID(),congelado:true,eventos:[{tipo:'cierre'}]}]);
+   storage.setItem(old.COLA_CAMPO_KEY,legacy);
+   const c={usuario_id:7,tenant_id:1,business_type:'electricidad'},now=Date.now(),fecha=new Date(now).toISOString();
+   const p={id:10,tai:7,es:'Asignado',av:0,la:-31.3,ln:-60.1,fasi:'2026-01-01T00:00:00.000Z',fa:null,fotos:[]};
+   const gps={lat:-31.3,lng:-60.1,accuracy:50,timestamp:now-1000,fuente:'gps'};
+   const opts={storage,nuevoId:randomUUID,ahora:now};
+   const started=v2.agregarTrabajoCampoV2(c,p,{tipo:'inicio',fecha,gps},opts);
+   v2.agregarTrabajoCampoV2(c,started,{tipo:'cierre',fecha,gps:{...gps,lat:gps.lat+.0003},campos:{trabajo_realizado:'Reparado',tecnico_cierre:'Equipo',foto_cierre:null,firma_cliente:null,checklist_seguridad:'{}'}},opts);
+   const token=jwt.sign({userId:7,tenant_id:1},resolveJwtSecret());let n=0;const bodies=[];
+   const sync={storage,token,apiUrl:x=>x,fetchFn:async(url,op)=>{
+    bodies.push(op.body);const resp=await request(app).post(url.replace('/api','')).set('Authorization','Bearer '+token).send(JSON.parse(op.body));
+    if(++n===1){expect(resp.status).toBe(201);throw Error('respuesta perdida');}
+    expect(resp.status).toBe(200);return new Response(JSON.stringify(resp.body),{status:resp.status});
+   }};
+   expect((await v2.sincronizarTrabajosCampoV2(c,sync)).errores).toHaveLength(1);
+   expect(v2.leerColaCampoV2(storage)[0].congelado).toBe(true);
+   expect((await v2.sincronizarTrabajosCampoV2(c,sync)).confirmados).toBe(1);
+   expect(bodies[0]).toBe(bodies[1]);expect(v2.leerColaCampoV2(storage)).toEqual([]);
+   expect(storage.getItem(old.COLA_CAMPO_KEY)).toBe(legacy);
+   expect((await client.query('SELECT estado FROM pedidos WHERE id=10')).rows[0].estado).toBe('Cerrado');
+   expect((await client.query('SELECT count(*)::int n FROM trabajo_campo_offline_operaciones')).rows[0].n).toBe(1);
+  } finally {if(prior===undefined)delete process.env.CAMPO_GPS100_V2_ENABLED;else process.env.CAMPO_GPS100_V2_ENABLED=prior}
+ });
+ if(process.env.CAMPO_IDB_BROWSER_PLAYWRIGHT_MODULE) it('Chromium IndexedDB v2 → HTTP → PostgreSQL: respuesta perdida y reintento real',async()=>{
+  const prior=process.env.CAMPO_GPS100_V2_ENABLED;process.env.CAMPO_GPS100_V2_ENABLED='true';
+  let browser,server;
+  try {
+   const {chromium}=await import(process.env.CAMPO_IDB_BROWSER_PLAYWRIGHT_MODULE);
+   app.get('/browser-probe',(_req,res)=>res.type('html').send('<!doctype html><title>Prueba ficticia</title>'));
+   app.use('/modules',express.static(new URL('../../app/src/main/assets/modules',import.meta.url).pathname));
+   server=await new Promise(resolve=>{const listener=app.listen(0,'127.0.0.1',()=>resolve(listener))});
+   browser=await chromium.launch({headless:true,args:['--no-sandbox']});const page=await browser.newPage();
+   await page.goto(`http://127.0.0.1:${server.address().port}/browser-probe`);
+   const token=jwt.sign({userId:7,tenant_id:1},resolveJwtSecret());
+   const out=await page.evaluate(async(token)=>{
+    const browserImport=new Function('url','return import(url)');
+    const idb=await browserImport('/modules/offline-trabajo-campo-idb-v2.js');
+    const runtime=await browserImport('/modules/offline-trabajo-campo-runtime-idb-v2.js');
+    const repo=await idb.abrirColaCampoIdbV2({dbName:'campo-idb-pg-test'});
+    const c={usuario_id:7,tenant_id:1,business_type:'electricidad'},now=Date.now(),fecha=new Date(now).toISOString();
+    const p={id:10,tai:7,es:'Asignado',av:0,la:-31.3,ln:-60.1,fasi:'2026-01-01T00:00:00.000Z',fa:null,fotos:[]};
+    const gps={lat:-31.3,lng:-60.1,accuracy:50,timestamp:now-1000,fuente:'gps'},opts={ahora:now};
+    const legacy='[{"tenant_id":1,"pedido_id":999,"congelado":true}]';localStorage.setItem('pmg_trabajo_campo_queue_v1',legacy);
+    await runtime.agregarTrabajoCampoIdbV2(repo,c,p,{tipo:'inicio',fecha,gps},opts);
+    await runtime.agregarTrabajoCampoIdbV2(repo,c,p,{tipo:'cierre',fecha,gps:{...gps,lat:gps.lat+.0003},campos:{trabajo_realizado:'Listo',tecnico_cierre:'Equipo',foto_cierre:null,firma_cliente:null,checklist_seguridad:'{}'}},opts);
+    const calls=[];const sync={token,apiUrl:x=>x.replace('/api',''),fetchFn:async(url,opts)=>{calls.push(opts.body);const r=await fetch(url,opts);if(calls.length===1){if(r.status!==201)throw Error('La primera transacción no fue aplicada');throw Error('respuesta perdida');}return r}};
+    const one=await runtime.sincronizarTrabajosCampoIdbV2(repo,c,sync),frozen=(await repo.list(c))[0];
+    const two=await runtime.sincronizarTrabajosCampoIdbV2(repo,c,sync);
+    const out={firstErrors:one.errores.length,frozen:frozen?.congelado,confirmed:two.confirmados,remaining:(await repo.list(c)).length,
+      sameBody:calls.length===2&&calls[0]===calls[1],legacy:localStorage.getItem('pmg_trabajo_campo_queue_v1')===legacy};
+    repo.close();return out;
+   },token);
+   expect(out).toEqual({firstErrors:1,frozen:true,confirmed:1,remaining:0,sameBody:true,legacy:true});
+   expect((await client.query('SELECT estado FROM pedidos WHERE id=10')).rows[0].estado).toBe('Cerrado');
+   expect((await client.query('SELECT count(*)::int n FROM trabajo_campo_offline_operaciones')).rows[0].n).toBe(1);
+  } finally {if(browser)await browser.close();if(server)await new Promise(resolve=>server.close(resolve));if(prior===undefined)delete process.env.CAMPO_GPS100_V2_ENABLED;else process.env.CAMPO_GPS100_V2_ENABLED=prior}
+ },30000);
+ it('cierre v2 de pedido ya iniciado conserva ambas fechas y actor anteriores',async()=>{
+  const prior=process.env.CAMPO_GPS100_V2_ENABLED;process.env.CAMPO_GPS100_V2_ENABLED='true';
+  try {
+   await client.query("UPDATE pedidos SET estado='En ejecución',usuario_inicio_id=7,fecha_inicio='2025-02-01Z',fecha_inicio_offline_dispositivo='2025-01-31Z' WHERE id=10");
+   const p=payload();p.geo_version=2;p.base.estado='En ejecución';p.eventos.shift();p.eventos[2].gps={lat:-31.3,lng:-60.1,accuracy:10,timestamp:Date.parse(p.eventos[2].fecha),fuente:'gps'};
+   const token=jwt.sign({userId:7,tenant_id:1},resolveJwtSecret());
+   await request(app).post('/pedidos/10/trabajo-offline-gps100-v2').set('Authorization','Bearer '+token).send(p).expect(201);
+   const row=(await client.query('SELECT usuario_inicio_id,fecha_inicio,fecha_inicio_offline_dispositivo FROM pedidos WHERE id=10')).rows[0];
+   expect(row.usuario_inicio_id).toBe(7);expect(row.fecha_inicio.toISOString()).toBe('2025-02-01T00:00:00.000Z');expect(row.fecha_inicio_offline_dispositivo.toISOString()).toBe('2025-01-31T00:00:00.000Z');
+  } finally {if(prior===undefined)delete process.env.CAMPO_GPS100_V2_ENABLED;else process.env.CAMPO_GPS100_V2_ENABLED=prior}
+ });
+ it('sin migración de hora v2 revierte el pedido y el diario en vez de confirmar',async()=>{
+  const prior=process.env.CAMPO_GPS100_V2_ENABLED;process.env.CAMPO_GPS100_V2_ENABLED='true';
+  try {
+   await client.query('ALTER TABLE pedidos DROP COLUMN fecha_inicio_offline_dispositivo');
+   const p=payload();p.geo_version=2;p.eventos[3].gps={...p.eventos[0].gps};
+   const token=jwt.sign({userId:7,tenant_id:1},resolveJwtSecret());
+   await request(app).post('/pedidos/10/trabajo-offline-gps100-v2').set('Authorization','Bearer '+token).send(p).expect(500);
+   expect((await client.query('SELECT estado FROM pedidos WHERE id=10')).rows[0].estado).toBe('Asignado');
+   expect((await client.query('SELECT count(*)::int n FROM trabajo_campo_offline_operaciones')).rows[0].n).toBe(0);
+  } finally {
+   await client.query(readFileSync(new URL('../db/migrations/pedido_inicio_offline_horas_seguras.sql',import.meta.url),'utf8'));
+   if(prior===undefined)delete process.env.CAMPO_GPS100_V2_ENABLED;else process.env.CAMPO_GPS100_V2_ENABLED=prior;
+  }
+ });
+ it('GPS v2 no sobrescribe auditoría previa aunque el estado haya vuelto a Asignado',async()=>{
+  const prior=process.env.CAMPO_GPS100_V2_ENABLED;process.env.CAMPO_GPS100_V2_ENABLED='true';
+  try {
+   await client.query("UPDATE pedidos SET fecha_inicio='2025-02-01T00:00:00Z' WHERE id=10");
+   const p=payload();p.geo_version=2;p.eventos[3].gps={...p.eventos[0].gps};
+   const token=jwt.sign({userId:7,tenant_id:1},resolveJwtSecret());
+   await request(app).post('/pedidos/10/trabajo-offline-gps100-v2').set('Authorization','Bearer '+token).send(p).expect(409);
+   const audit=(await client.query('SELECT estado,fecha_inicio,fecha_inicio_offline_dispositivo FROM pedidos WHERE id=10')).rows[0];
+   expect(audit.estado).toBe('Asignado');expect(audit.fecha_inicio.toISOString()).toBe('2025-02-01T00:00:00.000Z');expect(audit.fecha_inicio_offline_dispositivo).toBeNull();
+   expect((await client.query('SELECT count(*)::int n FROM trabajo_campo_offline_operaciones')).rows[0].n).toBe(0);
+  } finally {if(prior===undefined)delete process.env.CAMPO_GPS100_V2_ENABLED;else process.env.CAMPO_GPS100_V2_ENABLED=prior}
+ });
+ it('ruta GPS v2 apagada por defecto y sin mutación',async()=>{
+  const prior=process.env.CAMPO_GPS100_V2_ENABLED;delete process.env.CAMPO_GPS100_V2_ENABLED;
+  try {await request(app).post('/pedidos/10/trabajo-offline-gps100-v2').send({}).expect(503);
+   expect((await client.query('SELECT count(*)::int n FROM trabajo_campo_offline_operaciones')).rows[0].n).toBe(0);
+  } finally {if(prior===undefined)delete process.env.CAMPO_GPS100_V2_ENABLED;else process.env.CAMPO_GPS100_V2_ENABLED=prior}
+ });
+ it('GPS v2 exige ambas capturas, fija radio 100 y conserva la idempotencia',async()=>{
+  const prior=process.env.CAMPO_GPS100_V2_ENABLED;process.env.CAMPO_GPS100_V2_ENABLED='true';
+  try {
+   const token=jwt.sign({userId:7,tenant_id:1},resolveJwtSecret()),p=payload();p.geo_version=2;
+   const post=(route,b)=>request(app).post(route).set('Authorization','Bearer '+token).send(b);
+   await post('/pedidos/10/trabajo-offline',p).expect(400);
+   await post('/pedidos/10/trabajo-offline-gps100-v2',p).expect(409);
+   expect((await client.query('SELECT count(*)::int n FROM trabajo_campo_offline_operaciones')).rows[0].n).toBe(0);
+   p.eventos[3].gps={...p.eventos[0].gps};
+   const lejos=structuredClone(p);lejos.eventos[3].gps.lat+=0.01;
+   await post('/pedidos/10/trabajo-offline-gps100-v2',lejos).expect(409);
+   const mala=structuredClone(p);mala.eventos[3].gps.accuracy=100.01;
+   await post('/pedidos/10/trabajo-offline-gps100-v2',mala).expect(409);
+   // La nueva regla es fija aun si el radio legacy es muy reducido o está deshabilitado.
+   await client.query('UPDATE tenant_geocerca_settings SET habilitada=true,radio_metros=10 WHERE tenant_id=1');
+   p.eventos[3].gps.lat+=0.00045;
+   const a=await post('/pedidos/10/trabajo-offline-gps100-v2',p).expect(201);
+   const firstTime=(await client.query('SELECT fecha_inicio FROM pedidos WHERE id=10')).rows[0].fecha_inicio;
+   const b=await post('/pedidos/10/trabajo-offline-gps100-v2',p).expect(200);
+   expect(a.body.repetida).toBe(false);expect(b.body.repetida).toBe(true);expect(a.body.geo_version).toBe(2);expect(b.body.geo_version).toBe(2);
+   const audit=(await client.query('SELECT usuario_inicio_id,fecha_inicio,fecha_inicio_offline_dispositivo FROM pedidos WHERE id=10')).rows[0];
+   expect(audit.usuario_inicio_id).toBe(7);expect(audit.fecha_inicio.toISOString()).toBe(firstTime.toISOString());
+   expect(audit.fecha_inicio_offline_dispositivo.toISOString()).toBe(p.eventos[0].fecha);
+   expect(Math.abs(Date.now()-audit.fecha_inicio.getTime())).toBeLessThan(10000);
+   expect(audit.fecha_inicio.getTime()).toBeGreaterThan(audit.fecha_inicio_offline_dispositivo.getTime());
+   expect((await client.query('SELECT count(*)::int n FROM trabajo_campo_offline_operaciones')).rows[0].n).toBe(1);
+   expect((await client.query('SELECT estado FROM pedidos WHERE id=10')).rows[0].estado).toBe('Cerrado');
+   const alterado=structuredClone(p);alterado.eventos[3].gps.lat+=0.00001;
+   await post('/pedidos/10/trabajo-offline-gps100-v2',alterado).expect(409);
+  } finally {if(prior===undefined)delete process.env.CAMPO_GPS100_V2_ENABLED;else process.env.CAMPO_GPS100_V2_ENABLED=prior}
+ });
  it('el endpoint HTTP mantiene la operación única y valida rol y contexto (autenticación simulada)',async()=>{
   const p=payload();const token=jwt.sign({userId:7,tenant_id:1},resolveJwtSecret());const post=()=>request(app).post('/pedidos/10/trabajo-offline').set('Authorization','Bearer '+token).send(p);
   auth.role='cliente';await post().expect(403);auth.role='tecnico';

@@ -242,3 +242,218 @@ Validación ampliada por repositorio: suite API con PostgreSQL local descartable
 tres bases locales dedicadas y aprobaron (una prueba permanece omitida). Se
 corrió Chromium local con dos pestañas tres veces por repo. Esto no sustituye
 las pruebas y revisiones de producción indicadas arriba.
+
+
+## Asignación segura transaccional — experimento apagado
+
+`POST /api/pedidos-asignacion-segura/:id` se montó bajo el flag de servidor
+`ASIGNACION_PEDIDO_SEGURA_ENABLED`, apagado salvo valor exacto `true`. No
+activar. El cliente existente no lo usa y la migración
+`pedido_asignacion_operaciones_seguras.sql` **solo se ejecutó en bases locales descartables**, no en servidores reales. El contrato
+experimental acepta únicamente un UUIDv4 por operación, rubro explícito,
+técnico nuevo o null y valores esperados de estado, técnico y versión UUID opaca. No acepta mensaje arbitrario
+ni SQL. Revalida JWT, cuenta administradora, tenant y rubro con locks de
+usuario y cliente; el usuario confirmó que solo administradores pueden asignar o desasignar. Bloquea pedido y verifica usuarios involucrados, actuales
+y activos en el mismo tenant, con roles técnico/supervisor. Si los valores
+esperados no coinciden o el esquema es ambiguo, rechaza sin mutar. Solo
+permite estados Pendiente/Asignado y, para reasignación sin desasignación, En ejecución o EnProgreso.
+
+En una única transacción actualiza asignación/estado, inserta notificaciones
+internas y registra el resultado para el reintento; una falla revierte todo.
+Con el mismo UUID y contenido, un reintento autorizado devuelve el resultado
+histórico sin generar una segunda notificación para el mismo actor; un cambio de actor no comparte la clave. UUID reutilizado con contenido
+distinto da 409. No actualiza `asignado_por_id`, no envía WhatsApp ni FCM y no acepta mensajes personalizados:
+no equivale al comportamiento anterior. Puede rechazar un técnico anterior
+inactivo o cambiado de tenant, pedidos legacy inconsistentes y versiones
+antiguas; requieren revisión. El resultado histórico no prueba el estado actual.
+La versión propuesta proviene de `GET /:id/version` y cambia al insertar o
+actualizar pedidos mediante el trigger ALWAYS de la migración experimental
+`pedido_version_control_segura.sql`. Permite detectar ABA y recreación de fila
+en condiciones normales, incluso si escribe código antiguo; no es monotónica,
+y una restauración de backup, trigger alterado/deshabilitado o un owner que
+reescribe schema pueden invalidarla. No habilitarla mientras el gateway SQL
+opere con privilegios que permitan saltar la barrera. La comprobación estructural
+del trigger no audita el cuerpo de todas las funciones ni otros triggers.
+La migración requiere PostgreSQL 13+, añade UUID no nulo a una tabla existente,
+puede reescribirla y bloquearla; medir en copia y preparar respaldo/rollback.
+No se probó en el esquema real ni se conectó el cliente.
+
+Los locks no abarcan la red; la baja que intenta modificarse durante la
+transacción espera, y una operación autorizada antes de la baja puede terminar.
+No contempla todas las reglas de producto ni las operaciones simultáneas del
+gateway SQL: el gateway owner aún puede saltar controles o alterar el diario
+de idempotencia. No elimina SQL libre, no migra cola ni implementa cambios
+offline. Antes de uso hacen falta autenticación y privilegios integrales,
+revisión de roles, esquema, UX, paridad de notificaciones, integración de lectura de versión,
+retención/backup del diario y pruebas con datos ficticios en staging. No usar
+contra producción ni considerar aislamiento completo.
+
+Las pruebas usan bases PostgreSQL locales aleatorias con JWT real: concurrencia
+de reintentos y operaciones distintas, rollback de notificaciones, versiones,
+roles, aislamiento, actor desactivado, locks, versiones ABA, trigger deshabilitado y esquema ausente.
+El montaje apagado se verificó también con la aplicación HTTP completa y BD
+simulada. No se probó schema real, Neon, WhatsApp ni dispositivo.
+
+### WhatsApp y otros efectos pendientes de asignación
+
+El frontend heredado intenta insertar notificaciones y luego llama a
+`/api/whatsapp/meta/enviar-texto` por destinatario. Ese helper captura errores
+y no verifica `response.ok`; los textos de éxito no acreditan entrega. Según
+proveedor, el servidor deriva a Meta o a otro transporte; no se debe reutilizar
+esa ruta como garantía de autorización ni enviar desde la transacción de BD.
+La ruta experimental no envía ni encola WhatsApp o FCM. No debe implementarse
+inicio proactivo durante el warm-up solo-respuesta. Para una futura habilitación
+se requiere decidir canal y autorización de los técnicos, plantilla/contenido,
+preferencias, opt-out, ventana permitida y política de duplicados/pérdidas. Un
+outbox transaccional aislado podría registrar la intención; un worker posterior
+debe revalidar tenant, destinatario, consentimiento, STOP y reglas del proveedor,
+y exponer estados pendiente/omitido/fallido/incierto sin prometer entrega.
+Commit de PostgreSQL y red no son atómicos; sin idempotencia del proveedor,
+una respuesta ambigua exige conciliación y no reintento ciego. También hay que
+acordar si registrar `asignado_por_id`, conservar mensaje personalizado, cómo
+tratar bajas o traslados y la paridad con FCM/asignación masiva/offline.
+
+
+### Metadatos de producción aportados por el usuario
+
+Consulta de solo lectura en proyecto Pedidos MG: PostgreSQL 17; usuarios.tenant_id
+integer NOT NULL, usuarios.activo boolean nullable, clientes.activo boolean NOT
+NULL, clientes.active_business_type varchar nullable; pedidos.tenant_id integer
+NOT NULL, business_type varchar nullable, estado text NOT NULL, fecha_asignacion
+timestamptz nullable y asignado_por_id integer nullable. Los IDs y referencias
+principales son int4; notificaciones_movil.titulo/cuerpo text y leida/usuario_id
+NOT NULL. Se ajustó la fixture sintética a esos tipos/nullability, con datos
+ficticios. No se inspeccionaron aún todas las columnas, defaults, restricciones,
+triggers, funciones, RLS ni privilegios del rol de la API; no asumir paridad ni
+configurar la prueba conectándola a servicios de producción. El flujo frontend
+legacy `updPedido` no actualiza `asignado_por_id` al asignar, aunque la ruta
+legacy `PUT /:id/asignar` sí lo hace; su comportamiento futuro requiere decisión.
+
+La consulta adicional del usuario señaló columnas NOT NULL sin default
+clientes.nombre, clientes.tipo, pedidos.descripcion y notificaciones_movil
+usuario_id/titulo/cuerpo; no devolvió triggers de usuario en esas cuatro
+tablas. Solo son metadatos visibles al rol consultor, no prueba de restricciones,
+políticas, funciones ni permisos del rol de API. Fixture sintética incluye esos
+campos obligatorios. Ninguna consulta del usuario leyó datos de negocio.
+
+
+### Conflicto confirmado con trigger y RLS del esquema real
+
+El usuario compartió la definición del trigger `trigger_auto_iniciar_pedido`:
+es BEFORE UPDATE y cuando el técnico pasa de null a uno asignado, fuerza
+`estado='EnProgreso'`, `usuario_inicio_id=NEW.tecnico_asignado_id` y
+`fecha_inicio=NOW()`. Esto contradice el frontend/contrato experimental, que
+espera `Asignado`. Con el trigger real, el prototipo anterior podía responder
+éxito aun con estado distinto. Se agregó comprobación de técnico y estado
+mediante RETURNING: si el trigger cambia el resultado se responde 409 y se
+revierte pedido, efectos de trigger, notificaciones y operación. Ensayo en
+PostgreSQL descartable con una réplica del trigger aportado; ningún cambio en
+servidores reales. Esto no prueba otros efectos ni decide cuál debe ser el
+comportamiento de producto; no habilitar ni conectar hasta acordarlo.
+
+En `pedidos`, el usuario reportó RLS desactivada y no forzada; políticas
+existentes de SELECT `(CURRENT_USER = 'neondb_owner')` e INSERT `true` no son
+una protección efectiva mientras RLS está apagada. Aun si se activa, hay que
+revisar roles, grants, bypass y ownership; el gateway ejecuta SQL con un rol
+de alto privilegio y no debe considerarse limitado por las políticas. Se
+solicitan todavía roles y permisos efectivos, esquema completo, asignado_por,
+paridad de WhatsApp/FCM, versionado y pruebas de migración en copia.
+
+
+El usuario decidió que una primera asignación quede `Asignado`, que el
+inicio sea una acción posterior con usuario y fecha/hora del servidor, y que
+un pedido en ejecución se pueda reasignar sin quedar sin técnico. El experimento verifica además que ningún
+trigger modifique `usuario_inicio_id` ni `fecha_inicio` durante asignación o
+desasignación. Pruebas locales reproducen el trigger real y otro que marca
+inicio sin cambiar estado: ambos provocan rollback completo y 409. Sin
+embargo, el trigger productivo actual sigue existiendo, por lo que la ruta
+experimental no es utilizable allí. Hay que diseñar la transición del trigger
+y el inicio explícito: el PUT legacy registra usuario_inicio_id, pero el
+código revisado no establece fecha_inicio en esa ruta. No eliminar el trigger
+sin preservar y ensayar el registro del inicio, ni corregir automáticamente
+los pedidos históricos EnProgreso, cuya historia real es desconocida.
+
+La reasignación experimental en `En ejecución` o `EnProgreso` mantiene el
+estado textual original y la fecha/usuario de inicio, e inserta ambas
+notificaciones internas en la misma transacción. Rechaza desasignar en esos
+estados. No normaliza registros históricos ni cubre otras variantes legacy,
+y rechaza técnicos anteriores que ya no sean activos/pertenezcan al tenant.
+Pruebas con trigger real reproducido y timestamp de seis microsegundos en PG
+local, no staging. El inicio explícito, geocerca, fecha y usuario, concurrencia,
+roles y auditoría todavía requieren implementación y revisión integral.
+
+
+## Geocerca 100 m para inicio y cierre offline — prototipo apagado
+
+El usuario pidió GPS offline para iniciar y cerrar y eligió distancia estimada
+(sin sumar el margen de error). Se prepararon validadores puros separados para
+frontend y backend, con ruta v2 y cliente experimental bajo flags apagados; no es una integración lista para producción.
+Aceptan solo distancia estimada estrictamente inferior a 100 m y GPS reciente;
+usan precisión informada máxima de 100 m y antigüedad
+máxima de 60 s. El usuario eligió radio fijo de 100 m y permitir precisión
+hasta 100 m; calibrar la experiencia en dispositivos reales. Se requiere
+conservar y validar la misma política en servidor y cliente, no forzarla sobre
+colas ya existentes: migración, compatibilidad y revisión de conflictos antes
+de aplicarla. Nunca descartar un cierre pendiente por no cumplir la regla nueva.
+
+La base WIP anterior solo controla geocerca para inicio; cierre aún no la
+exige. La configuración real es por tenant y puede tener radio distinto o
+estar deshabilitada; el radio fijo de 100 m elegido cambia el comportamiento
+y requiere plan de transición. El GPS puede estar deshabilitado, ser impreciso
+o falsificado y el reloj del dispositivo puede alterarse. Distancia estimada
+dentro de radio no prueba presencia, especialmente cerca del límite. Sin red
+la hora de la acción es del dispositivo, no hora de servidor: al sincronizar
+se deben conservar ambas etiquetadas y tratar discrepancias. Al sincronizar
+el servidor debe revalidar identidad, asignación y contexto, no confiar solo
+en la captura; una diferencia deja el trabajo pendiente, no lo elimina.
+No hubo APK, dispositivo real, corte de red, pruebas de permisos Android ni
+validación de compatibilidad con configuraciones y cola preexistentes.
+
+Advertencia de integración: el bridge Android actual devuelve la primera
+ubicación reciente de hasta 100 m de precisión; aun dentro del umbral elegido,
+el error puede ser grande. Deben probarse permisos, espera y timeout en
+dispositivos reales. Las coordenadas serializadas como
+texto necesitan conversión y validación explícitas: los validadores puros
+rechazan strings en vez de convertir silenciosamente. No se modificó bridge.
+
+### Sincronización experimental GPS v2
+
+`POST /api/pedidos/:id/trabajo-offline-gps100-v2` se añadió cerrada por defecto
+(`CAMPO_GPS100_V2_ENABLED` solo `true` habilita). El cliente experimental
+`CAMPO_GPS100_V2_EXPERIMENTAL` está apagado. Exige
+`geo_version=2` y valida captura de inicio y cierre dentro de la transacción
+con coordenadas actuales del pedido, radio fijo, usuario/tenant/asignación y
+versión legacy. El diario y versión forman parte del hash de idempotencia; una
+operación confirmada igual se reconoce al reintentar. La ruta antigua rechaza
+explícitamente la nueva marca en esta versión; no se puede confiar en que un
+servidor viejo lo haga. Con el cliente experimental activo se conservan los diarios antiguos y no se
+envían automáticamente; en el modo legacy previo todavía se sincronizan como antes. La ruta nueva no detiene ni asegura la antigua, al gateway ni otros
+servidores. Un cliente anterior que no tenga la ruta nueva debería recibir
+404, no reenviar automáticamente a ruta anterior. GPS, precisión y reloj del
+teléfono son declarativos, no prueba antifraude ni hora confiable. Faltan
+integración de IndexedDB con la interfaz, negociación de versión, reconciliación,
+coherencia entre réplicas, pruebas de carrera y de dispositivo, inicio online,
+y cierre del gateway antes de activar. No utilizar en producción.
+
+### Trabajo local adicional, sin activar
+
+El cliente experimental conectado usa una clave localStorage separada; requiere
+GPS en inicio y cierre y acuse de versión 2 sin fallback. Si se activa en este
+prototipo, conserva y pausa los diarios anteriores; no los reconcilia. Al
+apagarlo, la versión actual muestra y pausa su cola v2, pero una versión más
+antigua puede ignorarla. No activar como mecanismo de seguridad.
+
+Se preparó además un repositorio IndexedDB v2 separado con transacciones, CAS,
+unicidad por organización/pedido y runtime asíncrono; no está conectado a la
+interfaz ni migra las colas anteriores. No hay coordinación atómica con
+localStorage o clientes viejos, ni garantía contra evicción, borrado de app o
+scripts del mismo origen. Chromium local probó concurrencia y el camino hasta
+un router HTTP y PostgreSQL descartable, no Android físico.
+
+El inicio offline v2 experimental guarda `fecha_inicio` con hora del servidor
+al procesar y `fecha_inicio_offline_dispositivo` con la hora declarada en el
+teléfono. No son equivalentes: ninguna prueba el instante físico del inicio.
+La migración aditiva aún no se ejecutó fuera de pruebas; requiere comprobar el
+tipo real de `fecha_inicio`, compatibilidad de consumidores, permisos, locks,
+respaldo y rollback. Sin esa migración la operación v2 se revierte. El trigger
+productivo de primera asignación sigue contradiciendo el comportamiento pedido.

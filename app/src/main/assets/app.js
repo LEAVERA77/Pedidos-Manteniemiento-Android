@@ -377,8 +377,25 @@ import {
     materialesDetalleFinCarga,
 } from './modules/pedido-materiales-detalle-guard.js';
 import { pollBannerOpinionClienteMejorado, setOpinionBannerWatermarkIso } from './modules/admin-opinion-banner-realtime.js';
-import { actualizarConfigCampo, pedirGpsCampo, diarioParaPedido, agregarTrabajoCampo, mezclarTrabajosCampo, sincronizarTrabajosCampo } from './modules/offline-trabajo-campo-runtime.js';
-import { leerColaCampo } from './modules/offline-trabajo-campo-cola.js';
+import { actualizarConfigCampo, pedirGpsCampo, diarioParaPedido as diarioLegacy, agregarTrabajoCampo as agregarLegacy, mezclarTrabajosCampo as mezclarLegacy, sincronizarTrabajosCampo as sincronizarLegacy } from './modules/offline-trabajo-campo-runtime.js';
+import { leerColaCampo as leerColaLegacy } from './modules/offline-trabajo-campo-cola.js';
+import { leerColaCampoV2, diarioParaPedidoV2, agregarTrabajoCampoV2, mezclarTrabajosCampoV2, sincronizarTrabajosCampoV2 } from './modules/offline-trabajo-campo-v2.js';
+// SOLO laboratorio local. No habilitar hasta resolver actualización/rollback, sesiones antiguas y gateway.
+const CAMPO_GPS100_V2_EXPERIMENTAL = false;
+function leerColaCampo() { return [...leerColaLegacy(),...leerColaCampoV2()]; }
+function diarioParaPedido(c,p) { return diarioLegacy(c,p)||diarioParaPedidoV2(c,p); }
+function agregarTrabajoCampo(c,p,e) {
+    if (!CAMPO_GPS100_V2_EXPERIMENTAL && leerColaCampoV2().some(d=>d.tenant_id===c.tenant_id && Number(d.pedido_id)===Number(p?.id)))
+        throw new Error('Hay trabajo GPS v2 pendiente; se conserva para revisión.');
+    return CAMPO_GPS100_V2_EXPERIMENTAL ? agregarTrabajoCampoV2(c,p,e) : agregarLegacy(c,p,e);
+}
+function mezclarTrabajosCampo(p,c) { return mezclarTrabajosCampoV2(mezclarLegacy(p,c),c); }
+function sincronizarTrabajosCampo(c,o) {
+    if (CAMPO_GPS100_V2_EXPERIMENTAL) return sincronizarTrabajosCampoV2(c,o);
+    if (leerColaCampoV2().length) return Promise.resolve({confirmados:0,errores:[{pedido_id:'GPS v2',error:'Hay trabajo GPS v2 pendiente; ambas colas se conservan para revisión.'}]});
+    return sincronizarLegacy(c,o);
+}
+
 import { registrarFcmTokenSiDisponible } from './modules/fcm-token-registro.js';
 import { initGnFeaturesAdminMounts, refrescarRankingSlaEstadisticas } from './modules/gn-features-bootstrap.js';
 import {
@@ -2503,6 +2520,8 @@ async function syncTrabajoCampo() {
             return;
         }
         const r=await sincronizarTrabajosCampo(context,{apiUrl,token:getApiToken()});
+        if (CAMPO_GPS100_V2_EXPERIMENTAL && leerColaLegacy().some(x=>x.usuario_id===context.usuario_id && x.tenant_id===context.tenant_id && x.business_type===context.business_type))
+            r.errores.push({pedido_id:'anterior',error:'El trabajo anterior se conserva para revisión; no se envió automáticamente.'});
         if (r.confirmados) toast(`${r.confirmados} trabajo(s) de campo sincronizado(s)`, 'success');
         if (r.errores.length) toast(`Trabajo pendiente #${r.errores[0].pedido_id}: ${r.errores[0].error}`, 'warning');
         await cargarPedidos({silent:true, omitirSyncCampo:true});
@@ -11056,7 +11075,9 @@ document.getElementById('cc2').addEventListener('click', async () => {
         };
         if (telCierre) camposCierre.telefono_contacto = telCierre;
         if (usarDiarioCampo(pCierre)) {
-            const local=agregarTrabajoCampo(contextoTrabajoCampo(),pCierre,{tipo:'cierre',fecha:camposCierre.fecha_cierre,campos:camposCierre});
+            const gps=CAMPO_GPS100_V2_EXPERIMENTAL ? await pedirGpsCampo() : undefined;
+            if (CAMPO_GPS100_V2_EXPERIMENTAL) camposCierre.fecha_cierre=new Date().toISOString();
+            const local=agregarTrabajoCampo(contextoTrabajoCampo(),pCierre,{tipo:'cierre',fecha:camposCierre.fecha_cierre,campos:camposCierre,...(gps ? {gps} : {})});
             mostrarTrabajoCampo(local);fotoCierreTemp=null;closeAll();
             toast('Cierre guardado en el teléfono; pendiente de sincronización.','warning');return;
         }

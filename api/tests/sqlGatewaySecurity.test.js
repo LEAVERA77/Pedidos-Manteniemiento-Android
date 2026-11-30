@@ -173,6 +173,12 @@ describe("Seguridad — Gateway SQL centralizado (/api/sql) y recuperación de c
     }
   });
 
+  it("monta la asignación experimental cerrada sin consultar DB", async () => {
+    const prev=process.env.ASIGNACION_PEDIDO_SEGURA_ENABLED;delete process.env.ASIGNACION_PEDIDO_SEGURA_ENABLED;
+    try{await request(createHttpApp()).post('/api/pedidos-asignacion-segura/1').send({}).expect(503);expect(mockQuery).not.toHaveBeenCalled()}
+    finally{if(prev===undefined)delete process.env.ASIGNACION_PEDIDO_SEGURA_ENABLED;else process.env.ASIGNACION_PEDIDO_SEGURA_ENABLED=prev}
+  });
+
   it.each(["true", " TRUE "])("cierra ambas rutas de SQL libre con modo Baileys %s aun sin flag SQL", async (value) => {
     const previousMode = process.env.BAILEYS_MULTITENANT_ENABLED;
     const previousSql = process.env.SQL_GATEWAY_DISABLED;

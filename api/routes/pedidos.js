@@ -66,7 +66,12 @@ import { upsertCorreccionOperadorDesdePedido } from "../services/correccionesDir
 const router = express.Router();
 
 /** Sincroniza como una sola transacción el diario offline, sin SQL enviado por el dispositivo. */
-router.post("/:id/trabajo-offline", authMiddleware, tenantHostMiddleware, async (req,res,next)=>{
+router.post(["/:id/trabajo-offline", "/:id/trabajo-offline-gps100-v2"], (req,res,next)=>{
+  const gps100v2=req.path.endsWith("/trabajo-offline-gps100-v2");
+  if(gps100v2 && process.env.CAMPO_GPS100_V2_ENABLED!=="true")
+    return res.status(503).json({error:"Geocerca experimental deshabilitada; el trabajo se conserva."});
+  return next();
+}, authMiddleware, tenantHostMiddleware, async (req,res,next)=>{
   // No usar businessContextMiddleware: tiene efectos sobre el selector global de WhatsApp.
   try {
     const ctx=await loadTenantBusinessContext(Number(req.tenantId));
@@ -83,14 +88,17 @@ router.post("/:id/trabajo-offline", authMiddleware, tenantHostMiddleware, async 
   if (!/^[1-9]\d*$/.test(req.params.id) || Number(req.params.id)!==req.body?.pedido_id)
     return res.status(400).json({ error:"El pedido no coincide con la operación" });
   try {
+    const gps100v2=req.path.endsWith("/trabajo-offline-gps100-v2");
+    if(gps100v2 ? req.body?.geo_version!==2 : Object.hasOwn(req.body||{},"geo_version"))
+      return res.status(400).json({error:"La versión de geocerca no corresponde a esta ruta; el trabajo se conserva."});
     validarSesionCampo(req);
     const contexto={usuarioId,tenantId,businessType};
     const validado=validarDiarioCampo(req.body,contexto);
     const resultado=await withTransaction(async db=>{
       await verificarActorCampo(db,contexto);
-      return aplicarDiarioCampo(db,req.body,contexto,validado);
+      return aplicarDiarioCampo(db,req.body,contexto,validado,{gps100v2});
     });
-    return res.status(resultado.repetida ? 200 : 201).json({ ok:true, operacion_id:req.body.operacion_id, ...resultado });
+    return res.status(resultado.repetida ? 200 : 201).json({ ok:true, operacion_id:req.body.operacion_id, ...resultado, ...(gps100v2 ? { geo_version:2 } : {}) });
   } catch (e) {
     if ([400,401,403,409,503].includes(e.statusCode)) return res.status(e.statusCode).json({error:e.message,code:e.code});
     if (e.code==='23503') return res.status(409).json({error:"El pedido ya no está disponible; se conserva el trabajo para revisión.",code:"conflicto_campo"});
