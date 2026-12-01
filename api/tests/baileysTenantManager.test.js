@@ -74,6 +74,25 @@ describe('gestor de sesiones Baileys multi-tenant',()=>{
   const {manager,sockets,leases,timers}=fixture();await manager.start(1);leases[0].onLost();await tick();
   expect(manager.status(1).status).toBe('lease_lost');expect(sockets[0].ws.close).toHaveBeenCalled();expect(timers).toHaveLength(0);
  });
+ it('rechaza verificación pendiente si se reemplaza el socket durante la espera',async()=>{
+  const {manager,sockets,leases,timers}=fixture();await manager.start(1);
+  const old=sockets[0];old.ev.emit('connection.update',{connection:'open'});await tick();
+  let resume;const blocked=new Promise(r=>{resume=r});leases[0].assertHeld.mockImplementationOnce(()=>blocked);
+  const pending=manager.assertHeld(1);
+  old.ev.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:408}}}});await tick();
+  timers[0].f();await tick();sockets[1].ev.emit('connection.update',{connection:'open'});await tick();
+  expect(manager.status(1).status).toBe('connected');resume();
+  await expect(pending).rejects.toThrow('Socket no disponible');await manager.assertHeld(1);
+ });
+ it('rechaza verificación pendiente si cambia el lease y se conecta otro socket',async()=>{
+  const {manager,sockets,leases}=fixture();await manager.start(1);
+  sockets[0].ev.emit('connection.update',{connection:'open'});await tick();
+  let resume;const blocked=new Promise(r=>{resume=r});leases[0].assertHeld.mockImplementationOnce(()=>blocked);
+  const pending=manager.assertHeld(1);await manager.stop(1);await manager.start(1);
+  sockets[1].ev.emit('connection.update',{connection:'open'});await tick();
+  expect(manager.status(1).status).toBe('connected');resume();
+  await expect(pending).rejects.toThrow('Socket no disponible');await manager.assertHeld(1);
+ });
  it('falla cerrada ante error de llaves Signal y no reconecta ni borra',async()=>{
   const {manager,sockets,leases,auths,timers}=fixture();await manager.start(1);
   sockets[0].ev.emit('connection.update',{connection:'open'});await tick();

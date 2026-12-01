@@ -124,7 +124,14 @@ export function createBaileysTenantManager({acquireLease,loadAuth,makeSocket,mak
   try{return await s.stopping}finally{s.stopping=null;}
  }
  function socketFor(id){const s=current(id);return s.status==='connected'?s.socket:null;}
- async function assertHeld(id){const s=current(id);if(!s.lease||s.status!=='connected')throw Error('Socket no disponible');await s.lease.assertHeld();if(!s.lease||s.status!=='connected')throw Error('Socket no disponible');}
+ async function assertHeld(id){
+  const s=current(id),lease=s.lease,socket=s.socket,generation=s.generation;
+  if(!lease||!socket||s.status!=='connected')throw Error('Socket no disponible');
+  await lease.assertHeld();
+  // La verificación pertenece al socket y lease que la iniciaron, no a un
+  // reemplazo que se haya conectado mientras se esperaba PostgreSQL.
+  if(s.lease!==lease||s.socket!==socket||s.generation!==generation||s.status!=='connected')throw Error('Socket no disponible');
+ }
  function fenceFor(id){
   const s=current(id),fence=s.lease?.fence;
   if(s.status!=='connected'||!fence||fence.tenantId!==id)throw Error('Fencing del socket no disponible');

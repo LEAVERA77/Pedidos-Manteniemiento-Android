@@ -21,3 +21,18 @@ No se probó una cuenta WhatsApp real, QR, entrega de mensajes, Neon, despliegue
 - Ejecutar pruebas PostgreSQL, multi-réplica y de particiones, y un ensayo controlado con WhatsApp real y entorno aislado antes de habilitar nada.
 
 Consultar `BAILEYS-MULTITENANT-AVANCE.md` para los límites detallados y el historial experimental. Esta evaluación solo añade documentación; no modifica comportamiento, configuración ni migraciones.
+
+## Avance posterior: verificación ante reemplazo de socket
+
+`baileysTenantManager.assertHeld` captura lease, socket y generación antes de
+esperar la verificación del coordinador y rechaza el resultado si alguno cambió
+antes de su retorno. Se añadieron pruebas con promesa controlada para reemplazo
+del socket con el mismo lease y para reemplazo de ambos. Esto cierra esa carrera
+puntual: no impide pérdida inmediatamente después del retorno ni protege por sí
+solo transacciones, envíos externos, STOP u otras vías. El runtime sigue sin
+montarse y el router permanece cerrado; NO activar ni conectar cuentas.
+
+Por repositorio: 15 pruebas del gestor aprobadas; suite API en Node 20.20.2,
+495 aprobadas y 220 omitidas sin DSN PostgreSQL, con scripts de instalación
+omitidos. Sin WhatsApp real, staging ni PostgreSQL en este avance. Quedan vigentes
+los bloqueos de producción anteriores.
