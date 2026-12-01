@@ -63,3 +63,32 @@ router siguen cerrados. Pruebas locales: éxito, error y colisión verificadas c
 psql/PostgreSQL 17 descartable; unitarias con llamadas simuladas. Solo la sonda
 anterior de lectura se ejecutó en Neon (psql 18 / PostgreSQL 18, 0 tablas public
 visibles). El ensayo de escritura NO se ejecutó todavía en Neon.
+
+## Recorrido integrado experimental con gateway (ensayo local)
+
+`baileysReplyGatewayIntegration.postgres.test.js` compone en una base local
+aleatoria dos sesiones por tenant, lease y fencing PostgreSQL reales, auth
+cifrada, guardia, warmup, bajas y libro de intentos. Un router administrativo
+instanciado **solo en el test** conecta el runtime inyectado a JWT/admin real;
+comprueba rechazo de JWT ausente, rol no administrador y tenant discordante,
+registro de las solicitudes y cierre del router por defecto. Se simulan socket,
+transporte y bot: el bot de ensayo intenta tanto una respuesta cruzada (se
+rechaza) como una respuesta al remitente. Se prueban dos entidades con el mismo
+ID de mensaje, deduplicación, STOP aislado, rechazo de envío tras la baja y
+continuidad de la otra entidad. `transport_returned` significa que regresó el
+transporte simulado, NO entrega en WhatsApp.
+
+También se verifica la denegación de SELECT/DELETE del rol gateway separado
+sobre tablas protegidas y el diagnóstico parcial de privilegios; las rutas HTTP
+SQL responden 503. El test ejecuta el runtime con un rol dueño privilegiado y
+el gateway mediante una conexión separada; **no demuestra que la aplicación real
+esté configurada con esa separación**. Tampoco evalúa SQL gateway habilitado,
+seguridad global de otras tablas, otras rutas owner, RLS, bot real, red, particiones,
+caídas durante una transacción o entrega, ni Neon. El router real sigue cerrado,
+el runtime no se inicia en `server.js` y la prueba no habilita producción. La
+configuración y el corte deben diseñarse y probarse por separado; no levantar el
+bloqueo ni activar flags en producción con base en este ensayo.
+
+El ensayo transaccional de migraciones parciales fue ejecutado en Neon de pruebas
+por el operador: `STAGING_ENSAYO_OK ROLLBACK_VERIFICADO`, usando la rama WIP y
+psql 18. No es prueba del recorrido anterior ni de una cuenta WhatsApp.
