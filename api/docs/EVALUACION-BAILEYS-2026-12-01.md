@@ -122,3 +122,28 @@ prueba. Falta diseñar y verificar transporte Node equivalente, destino y roles
 independientes en Neon, conexión directa de coordinación, migraciones de ensayo,
 arranque aislado sin bot/red real, cleanup y supervisión. No se aplicaron grants
 ni migraciones persistentes en Neon, ni se probó este runtime allí. NO PRODUCCIÓN.
+
+## Prototipo Node SCRAM-PLUS: solo sonda de lectura
+
+`ExperimentalChannelBindingClient` es un experimento aislado, no usado por
+`server.js`, gateway ni runtime. Con `pg` exactamente 8.20.0 exige TLS con CA y
+nombre verificados y que la autenticación SCRAM-SHA-256-PLUS haya sido validada
+antes de liberar la conexión; rechaza trust, MD5, cleartext y falta de PLUS.
+Depende de métodos privados de pg y rechaza otras versiones: necesita auditoría,
+pruebas adversariales, mantenimiento y verificación de las interacciones con
+pools, reconexiones y coordinador. No se considera apto para producción.
+
+`baileysStagingNodePlusReadOnly.mjs` usa el cliente experimental y el preflight
+independiente de la sonda psql. Si la URL dice sslmode=require, exige TLS
+verify-full en memoria; no modifica la URL almacenada. Requiere
+`channel_binding=require` y la clase exige PLUS (no lo rebaja a prefer); ejecuta
+BEGIN READ ONLY, consulta metadatos y termina con ROLLBACK. No usa una conexión
+app, no prueba runtime ni permisos, y su cliente prototipo no valida identidad
+independiente de proyecto/rama. No ejecutar contra producción ni compartir URL.
+
+Ensayo local PG 17/TLS con CA ficticia: PLUS correcto conectó; trust, contraseña
+incorrecta, CA o nombre incorrectos se rechazaron. Mocks verifican preflight,
+rollback y fallos sanitizados. Un servidor TLS simulado que ofrece solo SCRAM
+sin PLUS fue rechazado sin recibir respuesta de contraseña. Falta revisión del
+protocolo completo; no se ejecutó aún en Neon.
+La separación real del gateway sigue pendiente y el runtime continúa cerrado.
