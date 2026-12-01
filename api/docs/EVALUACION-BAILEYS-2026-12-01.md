@@ -36,3 +36,30 @@ Por repositorio: 15 pruebas del gestor aprobadas; suite API en Node 20.20.2,
 495 aprobadas y 220 omitidas sin DSN PostgreSQL, con scripts de instalación
 omitidos. Sin WhatsApp real, staging ni PostgreSQL en este avance. Quedan vigentes
 los bloqueos de producción anteriores.
+
+## Prototipo: ensayo transaccional para staging Neon
+
+`baileysStagingTransactionalTrial.mjs` prepara un ensayo experimental sin
+WhatsApp ni API. Exige las confirmaciones y el cotejo independiente de host/base
+de la sonda de lectura, más `BAILEYS_STAGING_WRITE_CONFIRM` igual a
+`ENSAYO_TRANSACCIONAL_BASE_DE_PRUEBA`. Host y base iguales NO demuestran
+independientemente que sea la rama correcta; verificar proyecto, rama, rol,
+permisos y datos en las consolas. Nunca usar credenciales ni datos de producción.
+
+La ejecución por `psql` >= 16 exige `verify-full`, CA del sistema y channel
+binding obligatorio, sin credenciales en argumentos/logs. Genera nombre de esquema
+aleatorio, aplica seis migraciones cuyos hashes están fijados y usa únicamente
+stubs y datos ficticios dentro de una transacción con rollback; comprueba ausencia
+del esquema al finalizar correctamente. El rol requiere CREATE en la base; otorgar
+ese privilegio tiene alcance más amplio que el ensayo, por lo que debe ser un rol
+exclusivo temporal con privilegios mínimos auditados. No ejecutarlo desde un servicio
+productivo ni modificar la configuración de producción. Ejecutar repetidamente por
+reinicios causa nuevos ensayos. Si el proceso se corta o no se puede verificar el
+rollback, el resultado es incierto y hay que inspeccionar los esquemas de prueba.
+
+Este es un ensayo de SQL parcial, no el esquema completo ni prueba de los servicios,
+las migraciones productivas, RLS, Neon real, WhatsApp o entregas. El runtime y el
+router siguen cerrados. Pruebas locales: éxito, error y colisión verificadas con
+psql/PostgreSQL 17 descartable; unitarias con llamadas simuladas. Solo la sonda
+anterior de lectura se ejecutó en Neon (psql 18 / PostgreSQL 18, 0 tablas public
+visibles). El ensayo de escritura NO se ejecutó todavía en Neon.
