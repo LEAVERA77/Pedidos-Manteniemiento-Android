@@ -147,3 +147,39 @@ rollback y fallos sanitizados. Un servidor TLS simulado que ofrece solo SCRAM
 sin PLUS fue rechazado sin recibir respuesta de contraseña. Falta revisión del
 protocolo completo; no se ejecutó aún en Neon.
 La separación real del gateway sigue pendiente y el runtime continúa cerrado.
+
+## Pools separados con SCRAM-PLUS: prototipo local, no integrado
+
+La sonda Node de lectura anterior fue ejecutada por el operador en Render/Neon:
+`STAGING_NODE_PLUS_OK POSTGRES_MAJOR=18 TABLAS_PUBLICAS=0`. Esto valida UNA
+conexión de la sonda con el cliente experimental, no un pool ni un lease remoto.
+
+`staging/baileysSeparatedPools.js` crea dos pools separados mediante el cliente
+experimental SCRAM-PLUS; exige host y base iguales y usuarios distintos, TLS
+verificado y ausencia de acceso peligroso/DDL por roles verificables en el
+preflight. El preflight del gateway exige las tablas Baileys e inspecciona
+privilegios de manera parcial. El adaptador expone operaciones de BD para el
+runtime y diagnóstico del gateway; no expone ni monta la ruta SQL. Inicialización
+fallida cierra ambos pools, sin fallback a la conexión owner. La comprobación se
+realiza al inicio, no en cada conexión ni ante cambios posteriores de permisos;
+DNS/proxy/destino, privilegios, roles y todas las rutas requieren control externo.
+El host y nombre de base no demuestran por sí solos el proyecto o rama.
+
+En PostgreSQL 17 local, con TLS, SCRAM-PLUS y dos roles reales de prueba se
+comprobó preflight, consultas/rollback en pool runtime, denegación al rol gateway,
+error por ACL de gateway ampliada, contraseña o CA erróneas. Se compuso el runtime
+experimental con pool separado y un lease de prueba también con SCRAM-PLUS y
+sockets/bot simulados: dos tenants enviaron respuestas simuladas. Los permisos
+concedidos al rol runtime son amplios sobre las tablas Baileys y NO son un diseño
+final de mínimo privilegio; la base de pruebas y roles locales se eliminaron.
+El lease del ensayo usa una clase ad hoc, NO integrada en el coordinador real.
+
+No se crearon roles ni tablas persistentes en Neon, ni se ejecutó allí este
+prototipo o el runtime. La BD de staging no tiene las tablas requeridas; antes de
+una prueba real se necesita un plan revisado de roles específicos, esquema
+ficticio, destino directo no-pooler, migraciones, claves, cleanup y apagado. El
+bot real, gateway HTTP y múltiples vías de aplicación siguen usando conexiones
+globales; el gateway SQL real no está conectado a este módulo. SCRAM-PLUS usa
+hooks privados de pg y debe auditarse antes de uso operativo. No habilitar flags,
+conectar WhatsApp ni tratar esta prueba como aislamiento integral o autorización
+de producción.
