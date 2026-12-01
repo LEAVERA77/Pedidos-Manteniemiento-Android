@@ -405,3 +405,31 @@ auditoría operacional de intentos inciertos. Un fallo previo puede dejar una
 conversación parcialmente respondida. Nunca reintentar en automático ni activar
 esto hasta diseñar y probar recuperación y comportamiento completo del bot.
 La conexión, STOP, gateway y aislamientos anteriores siguen pendientes.
+
+
+### Diagnóstico agregado e identidad estricta en panel experimental
+
+Se agregó `GET /delivery-summary` al router experimental de administración;
+el montaje real continúa incondicionalmente bloqueado. En el montaje de prueba,
+requiere Bearer firmado con usuario y tenant explícitos, coincidencia con cuenta
+activa, administrador y cliente activo revalidados en la misma transacción. No
+usa businessContextMiddleware, que podía sembrar el selector legacy global.
+Rechaza parámetros, limita la consulta a dos segundos y cuenta solo filas del
+tenant; no devuelve HMAC, teléfonos, contenidos, IDs ni permite reenviar o borrar.
+Sin libro devuelve 503. Requiere usuarios/cliente válidos al momento de consultar
+y podrían rechazarse sesiones antiguas sin tenant explícito. El mismo requisito
+estricto se aplica a las otras acciones del router experimental.
+
+Los conteos `claimed` y `claimed_older_5m` NO distinguen reserva previa al envío,
+envío incierto, proceso vivo o fallo deliberado posterior a la reserva.
+`transport_returned` no demuestra entrega. Los cinco minutos son un umbral de
+diagnóstico, no prueba de caída. El registro contiene HMAC no reversible y no
+permite identificar ni recuperar mensajes: aún faltan outbox y procedimiento
+de revisión, respaldo, retención y manejo sin duplicación; nunca borrar o
+reintentar automáticamente. El resumen puede fallar por timeout si el libro
+crece; no se ha hecho medición ni índice adicional. El gateway owner, permisos
+y clientes viejos pueden alterar el registro y saltar estos controles.
+
+Pruebas JWT y HTTP reales contra dos tenants ficticios en PG descartable,
+rechazo de JWT sin tenant, cambio de rol/tenant y consulta cruzada, ausencia de
+tabla y router real cerrado. No hay Neon, tráfico WhatsApp ni despliegue remoto.

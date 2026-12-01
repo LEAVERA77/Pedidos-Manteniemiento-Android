@@ -1,7 +1,9 @@
 /** Panel experimental, bloqueado por defecto. Nunca permite elegir otro tenant. */
 import express from 'express';
 import rateLimit from 'express-rate-limit';
-import {authWithTenantHost,adminOnly} from '../middleware/auth.js';
+import {authMiddleware,adminOnly} from '../middleware/auth.js';
+import {tenantHostMiddleware} from '../middleware/tenantHost.js';
+import {verificarBearerEstricto} from '../utils/strictBearer.js';
 import {withTransaction} from '../db/neon.js';
 import {changeWarmupState} from '../services/baileysWarmup.js';
 import {createBaileysTenantSafety} from '../services/baileysTenantSafety.js';
@@ -15,19 +17,27 @@ router.use((req,res,next)=>{
   return res.status(503).json({error:'Baileys multi-tenant no está habilitado de forma segura.'});
  return next();
 });
-router.use(authWithTenantHost,adminOnly);
+// No usar businessContextMiddleware: puede inicializar el selector global legacy.
+// El token debe contener identidad/tenant firmados y coincidir con el usuario
+// vigente antes de consultar el host o ejecutar ninguna acción administrativa.
+router.use(verificarBearerEstricto,authMiddleware,(req,res,next)=>{
+ if(req.jwtTenantClaimStale||req.identidadEstricta?.usuarioId!==Number(req.user?.id)||req.identidadEstricta?.tenantId!==Number(req.tenantId))
+  return res.status(403).json({error:'La sesión no coincide con la entidad.'});
+ return next();
+},tenantHostMiddleware,adminOnly);
 router.use(rateLimit({windowMs:60000,max:60,standardHeaders:true,legacyHeaders:false}));
 const actions={activate:'activate',pause:'pause',resume:'resume','force-ready':'force_ready'};
 function verifiedTransaction(req,auditAction){
  const user=Number(req.user?.id),tenant=Number(req.tenantId);
- if(!Number.isSafeInteger(user)||user<1||!Number.isSafeInteger(tenant)||tenant<1||req.jwtTenantClaimStale)
+ if(!Number.isSafeInteger(user)||user<1||!Number.isSafeInteger(tenant)||tenant<1||req.jwtTenantClaimStale||
+    req.identidadEstricta?.usuarioId!==user||req.identidadEstricta?.tenantId!==tenant)
   throw Object.assign(Error('La sesión no coincide con la entidad.'),{status:403});
  return fn=>withTransaction(async db=>{
   const r=await db.query(`SELECT u.rol,u.activo AS u_activo,c.activo AS c_activo,
     COALESCE(to_jsonb(u)->>'tenant_id',to_jsonb(u)->>'cliente_id') AS usuario_tenant
     FROM usuarios u JOIN clientes c ON c.id=$2 WHERE u.id=$1 FOR SHARE OF u,c`,[user,tenant]);
   const row=r.rows[0];
-  if(!row || row.u_activo!==true || row.c_activo===false || Number(row.usuario_tenant)!==tenant ||
+  if(!row || row.u_activo!==true || row.c_activo!==true || Number(row.usuario_tenant)!==tenant ||
     !['admin','administrador'].includes(String(row.rol||'').trim().toLowerCase()))
    throw Object.assign(Error('La cuenta ya no administra esta entidad.'),{status:403});
   const result=await fn(db);
@@ -84,6 +94,31 @@ router.post('/connection/:action',async(req,res)=>{
  }catch(e){
   if(e.status===403)return res.status(403).json({error:e.message});
   return res.status(503).json({error:'No se pudo ejecutar la solicitud de sesión.'});
+ }
+});
+// Solo diagnóstico agregado: no revela mensajes, destinatarios ni HMACs, y no
+// desbloquea, modifica ni reintenta reservas. El tiempo es meramente indicativo.
+router.get('/delivery-summary',async(req,res)=>{
+ try{
+  if(Object.keys(req.query||{}).length)return res.status(400).json({error:'Parámetros inválidos.'});
+  const tenant=Number(req.tenantId);
+  const summary=await verifiedTransaction(req,null)(async db=>{
+   await db.query("SET LOCAL statement_timeout = '2s'");
+   const r=await db.query(`SELECT
+    count(*) FILTER (WHERE state='claimed')::text AS claimed,
+    count(*) FILTER (WHERE state='claimed' AND created_at < clock_timestamp()-INTERVAL '5 minutes')::text AS claimed_older_5m,
+    count(*) FILTER (WHERE state='transport_returned')::text AS transport_returned,
+    count(*) FILTER (WHERE state IS NULL OR state NOT IN ('claimed','transport_returned'))::text AS unknown
+    FROM public.baileys_tenant_delivery_ledger WHERE tenant_id=$1`,[tenant]);
+   const row=r.rows?.[0];
+   if(!row||!['claimed','claimed_older_5m','transport_returned','unknown'].every(k=>typeof row[k]==='string'&&/^(0|[1-9]\d*)$/.test(row[k]))||row.unknown!=='0')
+    throw Error('Libro no verificable');
+   return {claimed:row.claimed,claimed_older_5m:row.claimed_older_5m,transport_returned:row.transport_returned};
+  });
+  return res.json({ok:true,tenant_id:tenant,summary});
+ }catch(e){
+  if(e.status===403)return res.status(403).json({error:e.message});
+  return res.status(503).json({error:'No se pudo verificar el registro de intentos.'});
  }
 });
 // El router montado real sigue bloqueado hasta que el enforcement esté integrado.

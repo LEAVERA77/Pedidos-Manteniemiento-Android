@@ -13,7 +13,7 @@ describe.skipIf(!dsn)('administración warm-up con JWT real y PostgreSQL local',
   if((await db.query("SELECT count(*)::int n FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'")).rows[0].n!==0)throw Error('La base descartable no está vacía');
   await db.query(`CREATE TABLE clientes(id int PRIMARY KEY,activo boolean,tipo text,active_business_type text);
     CREATE TABLE usuarios(id int PRIMARY KEY,email text,nombre text,rol text,activo boolean,tenant_id int)`);
-  for(const name of ['baileys_warmup_state.sql','baileys_guard.sql','baileys_tenant_safety.sql','baileys_trusted_contacts.sql','baileys_session_admin.sql'])
+  for(const name of ['baileys_warmup_state.sql','baileys_guard.sql','baileys_tenant_safety.sql','baileys_trusted_contacts.sql','baileys_session_admin.sql','baileys_tenant_delivery_ledger.sql'])
    await db.query(readFileSync(new URL(`../db/migrations/${name}`,import.meta.url),'utf8'));owned=true;
   process.env.DB_CONNECTION=dsn;process.env.JWT_SECRET='prueba-local-jwt-para-baileys-sin-uso-productivo';process.env.AUTH_STRICT_TENANT='false';
   apiDb=await import('../db/neon.js');const auth=await import('../middleware/auth.js');token=(id,tid)=>auth.signToken({userId:id,tenant_id:tid});
@@ -26,11 +26,11 @@ describe.skipIf(!dsn)('administración warm-up con JWT real y PostgreSQL local',
  beforeEach(async()=>{
   runtime.status.mockClear();runtime.start.mockClear();runtime.stop.mockClear();
   process.env.BAILEYS_MULTITENANT_ENABLED='true';process.env.SQL_GATEWAY_DISABLED='true';process.env.BAILEYS_GUARD_HASH_KEY=Buffer.alloc(32,8).toString('base64');
-  await db.query(`TRUNCATE baileys_session_admin_audit,baileys_trusted_contacts_audit,baileys_trusted_contacts,baileys_tenant_safety_audit,baileys_tenant_safety,baileys_tenant_optout,baileys_guard_contacts,baileys_guard_inbound_ids,baileys_guard_limits,baileys_guard_attempts,baileys_admin_audit,baileys_warmup_state,usuarios,clientes RESTART IDENTITY;
+  await db.query(`TRUNCATE baileys_tenant_delivery_ledger,baileys_session_admin_audit,baileys_trusted_contacts_audit,baileys_trusted_contacts,baileys_tenant_safety_audit,baileys_tenant_safety,baileys_tenant_optout,baileys_guard_contacts,baileys_guard_inbound_ids,baileys_guard_limits,baileys_guard_attempts,baileys_admin_audit,baileys_warmup_state,usuarios,clientes RESTART IDENTITY;
    INSERT INTO clientes VALUES(1,true,'cooperativa_electrica','electricidad'),(2,true,'cooperativa_electrica','electricidad');
    INSERT INTO usuarios VALUES(1,'a@test','A','admin',true,1),(2,'b@test','B','admin',true,2),(3,'c@test','C','tecnico',true,1),(4,'d@test','D','admin',false,1)`);
  });
- afterAll(async()=>{delete process.env.BAILEYS_MULTITENANT_ENABLED;delete process.env.SQL_GATEWAY_DISABLED;delete process.env.BAILEYS_GUARD_HASH_KEY;if(apiDb?.pool)await apiDb.pool.end();if(owned)await db.query('DROP TABLE baileys_session_admin_audit,baileys_trusted_contacts_audit,baileys_trusted_contacts,baileys_tenant_safety_audit,baileys_tenant_safety,baileys_tenant_optout,baileys_guard_contacts,baileys_guard_inbound_ids,baileys_guard_limits,baileys_guard_attempts,baileys_admin_audit,baileys_warmup_state,usuarios,clientes');db?.release();await pool?.end()});
+ afterAll(async()=>{delete process.env.BAILEYS_MULTITENANT_ENABLED;delete process.env.SQL_GATEWAY_DISABLED;delete process.env.BAILEYS_GUARD_HASH_KEY;if(apiDb?.pool)await apiDb.pool.end();if(owned)await db.query('DROP TABLE baileys_tenant_delivery_ledger,baileys_session_admin_audit,baileys_trusted_contacts_audit,baileys_trusted_contacts,baileys_tenant_safety_audit,baileys_tenant_safety,baileys_tenant_optout,baileys_guard_contacts,baileys_guard_inbound_ids,baileys_guard_limits,baileys_guard_attempts,baileys_admin_audit,baileys_warmup_state,usuarios,clientes');db?.release();await pool?.end()});
  const post=(t,action,b={})=>request(app).post('/baileys/warmup/'+action).set('Authorization',`Bearer ${t}`).send(b);
  const get=t=>request(app).get('/baileys/warmup').set('Authorization',`Bearer ${t}`);
  it('solo administrador autenticado del tenant; parámetros no pueden apuntar a otro',async()=>{
@@ -56,6 +56,41 @@ describe.skipIf(!dsn)('administración warm-up con JWT real y PostgreSQL local',
   process.env.BAILEYS_MULTITENANT_ENABLED='false';await post(token(1,1),'activate').expect(503);
   process.env.BAILEYS_MULTITENANT_ENABLED='true';process.env.SQL_GATEWAY_DISABLED='false';await post(token(1,1),'activate').expect(503);
   expect((await db.query('SELECT count(*)::int n FROM baileys_warmup_state')).rows[0].n).toBe(0);
+ });
+ it('exige identidad y tenant explícitos en JWT y no inicializa el selector global',async()=>{
+  const {signToken}=await import('../middleware/auth.js');
+  const {ensureWhatsappBotActiveTargetSeeded}=await import('../services/whatsappBotTargetStore.js');
+  ensureWhatsappBotActiveTargetSeeded.mockClear();
+  await request(app).get('/baileys/delivery-summary').set('Authorization',`Bearer ${signToken({userId:1})}`).expect(401);
+  for(const bad of [0,'',-1,'1e0'])
+   await request(app).get('/baileys/delivery-summary').set('Authorization',`Bearer ${signToken({userId:1,tenant_id:bad})}`).expect(401);
+  await request(app).get('/baileys/delivery-summary').set('Authorization',`Bearer ${token(1,2)}`).expect(403);
+  await request(app).get('/baileys/delivery-summary').set('Authorization',`Bearer ${token(1,1)}`).expect(200);
+  expect(ensureWhatsappBotActiveTargetSeeded).not.toHaveBeenCalled();
+  await db.query('UPDATE clientes SET activo=NULL WHERE id=1');
+  await request(app).get('/baileys/delivery-summary').set('Authorization',`Bearer ${token(1,1)}`).expect(403);
+ });
+ it('resumen de intentos: solo admin vigente, agregado por tenant y sin posibilidad de reenviar',async()=>{
+  const url='/baileys/delivery-summary',bytes=Buffer.alloc(32,1);
+  await db.query(`INSERT INTO baileys_tenant_delivery_ledger(tenant_id,event_hmac,state,created_at) VALUES
+   (1,$1,'claimed',clock_timestamp()-interval '10 minutes'),(1,$2,'claimed',clock_timestamp()),
+   (1,$3,'transport_returned',clock_timestamp()),(2,$1,'claimed',clock_timestamp()-interval '20 minutes')`,[bytes,Buffer.alloc(32,2),Buffer.alloc(32,3)]);
+  await request(app).get(url).expect(401);
+  await request(app).get(url).set('Authorization',`Bearer ${token(3,1)}`).expect(403);
+  await request(app).get(url).set('Authorization',`Bearer ${token(1,2)}`).expect(403);
+  await request(app).get(url+'?tenant_id=2').set('Authorization',`Bearer ${token(1,1)}`).expect(400);
+  const a=await request(app).get(url).set('Authorization',`Bearer ${token(1,1)}`).expect(200).expect('Cache-Control','no-store');
+  expect(a.body).toEqual({ok:true,tenant_id:1,summary:{claimed:'2',claimed_older_5m:'1',transport_returned:'1'}});
+  const b=await request(app).get(url).set('Authorization',`Bearer ${token(2,2)}`).expect(200);
+  expect(b.body.summary).toEqual({claimed:'1',claimed_older_5m:'1',transport_returned:'0'});
+  await request(app).get('/blocked/delivery-summary').set('Authorization',`Bearer ${token(1,1)}`).expect(503);
+  await request(app).post(url).set('Authorization',`Bearer ${token(1,1)}`).send({}).expect(404);
+  expect((await db.query('SELECT count(*)::int n FROM baileys_tenant_delivery_ledger')).rows[0].n).toBe(4);
+ });
+ it('si falta el libro el resumen no finge estar vacío',async()=>{
+  await db.query('ALTER TABLE baileys_tenant_delivery_ledger RENAME TO ledger_no_disponible');
+  try{await request(app).get('/baileys/delivery-summary').set('Authorization',`Bearer ${token(1,1)}`).expect(503);}
+  finally{await db.query('ALTER TABLE ledger_no_disponible RENAME TO baileys_tenant_delivery_ledger');}
  });
  it('solo admin del tenant reanuda una pausa revisada, con auditoría',async()=>{
   await db.query("INSERT INTO baileys_tenant_safety(tenant_id,paused,reason) VALUES(1,true,'unresolved_stop'),(2,true,'stop_unverified')");
