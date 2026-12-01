@@ -48,3 +48,42 @@ describe('cola Baileys aislada, aún sin integración',()=>{
   expect((await guard.enqueue(task)).error).toBe('socket_changed');expect(sock.sendMessage).not.toHaveBeenCalled();
  });
 });
+
+
+describe('outbox en cola experimental',()=>{
+ function setup(){
+  const p={jid:'5493436980000@s.whatsapp.net',eventId:'id',responseIndex:0,text:'respuesta',inboundAt:1700000000000};
+  const calls=[];const sock={readMessages:vi.fn(async()=>{}),sendPresenceUpdate:vi.fn(async()=>{}),sendMessage:vi.fn(async()=>{calls.push('network');return {id:'ok'}})};
+  const deps={checkAndReserve:vi.fn(async()=>({allowed:true})),checkBeforeSend:vi.fn(async()=>({allowed:true})),isReplyWindowOpen:vi.fn(async()=>true),assertLease:vi.fn(async()=>{}),sleep:async()=>{},random:()=>0,
+   prepareReply:vi.fn(async()=>{calls.push('prepare');return {created:true,state:'prepared',id:'id'}}),
+   beginReply:vi.fn(async()=>{calls.push('begin');return {started:true,payload:p,attemptToken:'token'}}),
+   markReplyReturned:vi.fn(async()=>{calls.push('mark')})};
+  const job={tenantId:1,jid:p.jid,text:p.text,inboundAt:p.inboundAt,responseIndex:0,messageKey:{id:p.eventId},getSocket:()=>sock};
+  return {guard:createBaileysGuard(deps),job,sock,deps,calls};
+ }
+ it('prepara e inicia antes de la red y registra el retorno después',async()=>{
+  const f=setup();expect((await f.guard.enqueue(f.job)).ok).toBe(true);
+  expect(f.calls).toEqual(['prepare','begin','network','mark']);expect(f.deps.markReplyReturned).toHaveBeenCalledWith({tenantId:1,id:'id',attemptToken:'token'});
+ });
+ it('si ya existía una preparación no intenta reenvío automático',async()=>{
+  const f=setup();f.deps.prepareReply.mockResolvedValue({created:false,state:'prepared',id:'id'});
+  expect((await f.guard.enqueue(f.job)).error).toBe('duplicate_or_unresolved_delivery');expect(f.sock.sendMessage).not.toHaveBeenCalled();expect(f.deps.beginReply).not.toHaveBeenCalled();
+ });
+ it('si STOP aparece tras iniciar, no envía y no marca retorno',async()=>{
+  const f=setup();f.deps.checkBeforeSend.mockResolvedValueOnce({allowed:true}).mockResolvedValueOnce({allowed:false,error:'contact_opted_out'});
+  expect((await f.guard.enqueue(f.job)).error).toBe('contact_opted_out');expect(f.calls).toEqual(['prepare','begin']);expect(f.sock.sendMessage).not.toHaveBeenCalled();
+ });
+ it('payload distinto, errores de BD o confirmación fallida no hacen un segundo envío',async()=>{
+  let f=setup();f.deps.beginReply.mockResolvedValue({started:true,payload:{jid:f.job.jid,text:'OTRO'},attemptToken:'token'});
+  expect((await f.guard.enqueue(f.job)).error).toBe('guard_unavailable');expect(f.sock.sendMessage).not.toHaveBeenCalled();
+  f=setup();f.deps.prepareReply.mockRejectedValue(Error('db'));
+  expect((await f.guard.enqueue(f.job)).error).toBe('guard_unavailable');expect(f.sock.sendMessage).not.toHaveBeenCalled();
+  f=setup();f.deps.markReplyReturned.mockRejectedValue(Error('db'));
+  expect(await f.guard.enqueue(f.job)).toMatchObject({ok:false,error:'delivery_unknown',deliveryUnknown:true});expect(f.sock.sendMessage).toHaveBeenCalledTimes(1);
+ });
+ it('exige las tres funciones y excluye combinar outbox con el libro anterior',()=>{
+  const base={checkAndReserve:async()=>{},checkBeforeSend:async()=>{},isReplyWindowOpen:async()=>{},assertLease:async()=>{}};
+  expect(()=>createBaileysGuard({...base,prepareReply:async()=>{}})).toThrow(/verificadores/);
+  expect(()=>createBaileysGuard({...base,prepareReply:async()=>{},beginReply:async()=>{},markReplyReturned:async()=>{},claimDelivery:async()=>{},markTransportReturned:async()=>{}})).toThrow(/verificadores/);
+ });
+});

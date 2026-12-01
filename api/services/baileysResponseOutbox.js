@@ -1,6 +1,7 @@
 /**
  * Experimento aislado: diario cifrado para preparar una respuesta antes de intentar
- * transporte. NO está conectado al bot, a la cola ni a un endpoint HTTP.
+ * transporte. Inyectable en el runtime de pruebas; no está conectado al
+ * runtime configurado, servidor ni endpoint HTTP.
  * Jamás reintenta ni prueba entrega. El caller sigue obligado a comprobar STOP,
  * ventana, usuario, lease, socket y política inmediatamente antes del envío.
  */

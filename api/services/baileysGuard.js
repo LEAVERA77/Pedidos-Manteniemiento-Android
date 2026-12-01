@@ -3,9 +3,11 @@
  * transaccional y conexión/socket exclusivamente coordinados antes de integrarse.
  * No garantiza entrega ni inmunidad a bloqueos; jamás reintenta un resultado incierto.
  */
-export function createBaileysGuard({checkAndReserve,checkBeforeSend,isReplyWindowOpen,assertLease,claimDelivery=null,markTransportReturned=null,sleep,now=Date.now,random=Math.random,maxQueue=250}={}) {
+export function createBaileysGuard({checkAndReserve,checkBeforeSend,isReplyWindowOpen,assertLease,claimDelivery=null,markTransportReturned=null,prepareReply=null,beginReply=null,markReplyReturned=null,sleep,now=Date.now,random=Math.random,maxQueue=250}={}) {
   if([checkAndReserve,checkBeforeSend,isReplyWindowOpen,assertLease].some(f=>typeof f!=='function') ||
-     ((claimDelivery!==null||markTransportReturned!==null) && (typeof claimDelivery!=='function'||typeof markTransportReturned!=='function')))throw Error('Faltan verificadores seguros');
+     ((claimDelivery!==null||markTransportReturned!==null) && (typeof claimDelivery!=='function'||typeof markTransportReturned!=='function')) ||
+     ((prepareReply!==null||beginReply!==null||markReplyReturned!==null) &&
+      ([prepareReply,beginReply,markReplyReturned].some(f=>typeof f!=='function')||claimDelivery!==null||markTransportReturned!==null)))throw Error('Faltan verificadores seguros');
   const wait=sleep || (ms=>new Promise(resolve=>setTimeout(resolve,ms)));
   const queues=new Map();
   const jitter=()=>2500+Math.floor(random()*3001);
@@ -14,10 +16,17 @@ export function createBaileysGuard({checkAndReserve,checkBeforeSend,isReplyWindo
       typeof jid==='string'&&/^\d{8,22}@(s\.whatsapp\.net|lid)$/.test(jid) && typeof text==='string'&&!!text.trim();
   }
   async function send(q,job){
-    const {tenantId,jid,text,getSocket,messageKey,responseIndex=0,automatic=true}=job;
+    const {tenantId,jid,text,getSocket,messageKey,responseIndex=0,inboundAt,automatic=true}=job;
     if(!valid(tenantId,jid,text)||typeof getSocket!=='function'||!Number.isSafeInteger(responseIndex)||responseIndex<0||responseIndex>7)return {ok:false,error:'invalid_params'};
-    let tried=false,composingSock=null;
+    let tried=false,composingSock=null,outboxId=null,outboxToken=null;
     try {
+      if(prepareReply){
+        await assertLease(tenantId);
+        if(!getSocket())return {ok:false,error:'not_connected'};
+        const draft=await prepareReply({tenantId,jid,text:text.trim(),messageKey,responseIndex,inboundAt});
+        if(!draft?.created || draft.state!=='prepared' || typeof draft.id!=='string')return {ok:false,error:'duplicate_or_unresolved_delivery'};
+        outboxId=draft.id;
+      }
       const since=now()-q.lastAttempt;
       if(q.lastAttempt!==null)await wait(Math.max(0,q.nextGap-since));
       if(!await isReplyWindowOpen({tenantId,jid,automatic}))return {ok:false,error:'outside_reply_window_or_muted'};
@@ -61,11 +70,21 @@ export function createBaileysGuard({checkAndReserve,checkBeforeSend,isReplyWindo
       if(!await isReplyWindowOpen({tenantId,jid,automatic}))return {ok:false,error:'outside_reply_window_or_muted'};
       if(sock!==getSocket())return {ok:false,error:'socket_changed'};
       await assertLease(tenantId);
-      if(claimDelivery){
+      if(beginReply){
+        const attempt=await beginReply({tenantId,id:outboxId});
+        if(!attempt?.started)return {ok:false,error:'duplicate_or_unresolved_delivery'};
+        const p=attempt.payload;
+        if(!p||p.jid!==jid||p.text!==text.trim()||p.eventId!==messageKey?.id||p.responseIndex!==responseIndex||p.inboundAt!==inboundAt||typeof attempt.attemptToken!=='string')
+          return {ok:false,error:'guard_unavailable'};
+        outboxToken=attempt.attemptToken;
+      }
+      if(claimDelivery||beginReply){
         // Un intento durable por respuesta ordinal; una caída antes del envío también
         // queda incierta y NO se reintenta automáticamente.
-        const claim=await claimDelivery({tenantId,jid,messageKey,responseIndex});
-        if(!claim?.claimed)return {ok:false,error:'duplicate_or_unresolved_delivery'};
+        if(claimDelivery){
+          const claim=await claimDelivery({tenantId,jid,messageKey,responseIndex});
+          if(!claim?.claimed)return {ok:false,error:'duplicate_or_unresolved_delivery'};
+        }
         // La reserva no hace atómico el envío de red con STOP o con el lease.
         if(sock!==getSocket())return {ok:false,error:'socket_changed'};
         await assertLease(tenantId);
@@ -78,6 +97,7 @@ export function createBaileysGuard({checkAndReserve,checkBeforeSend,isReplyWindo
       tried=true;
       const data=await sock.sendMessage(jid,{text:text.trim()});
       if(markTransportReturned)await markTransportReturned({tenantId,jid,messageKey,responseIndex});
+      if(markReplyReturned)await markReplyReturned({tenantId,id:outboxId,attemptToken:outboxToken});
       return {ok:true,data};
     } catch(_) {
       // Podría haberse enviado antes de la excepción. No volver a transmitir automáticamente.

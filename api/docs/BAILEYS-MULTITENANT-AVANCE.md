@@ -467,3 +467,31 @@ privacidad, monitorización, migración de sesión, roles y gateway, y pruebas d
 bot entero con caída de proceso y transporte real controlado. No basta un
 conjunto de tests simulados ni se garantiza exactamente una entrega. Nunca
 ejecutar la migración en producción ni activar flags por este avance.
+
+
+### Conexión de outbox al runtime inyectable (no al servidor)
+
+La composición `createBaileysTenantRuntime` permite inyectar opcionalmente una
+outbox cifrada en vez del libro anterior; exige fencing y rechaza combinar ambos
+para no hacer dos registros contradictorios. El runtime configurado que se
+preparó antes sigue usando el libro anterior y tampoco se inicia desde servidor.
+El puente entrega timestamp del evento, y la cola prepara el texto cifrado,
+verifica permisos, registra inicio de intento y vuelve a verificar STOP, ventana,
+lease y socket antes de llamar al transporte. Si ya existe la respuesta, se
+bloquea incluso si está `prepared`; no hay recuperación automática. Si el
+transporte retorna, marca el registro; si falla después del inicio, queda
+inconcluso. Tests con PG y socket simulado cubren retorno, negativa antes del
+intento, STOP posterior, fallo de BD, error incierto, reinicio simulado y replay.
+
+Limitaciones críticas: `prepared` se crea cuando el trabajo llega a la cabeza
+de la cola, no en el momento de aceptar la entrada; una caída previa lo pierde.
+La deduplicación de entrada, estados del bot, generación de texto y outbox no
+comparten transacción: repetir el bot puede duplicar otros efectos o producir
+otro contenido. El runtime no arranca recuperación de respuestas ni proporciona
+procedimiento o interfaz de revisión. Un estado incierto no identifica entrega
+y un rechazo después de `attempt_started` puede ser falso positivo de intento.
+La reserva de cuota y outbox tampoco son atómicas; puede consumirse una cuota
+sin enviar. STOP o cambio de lease después de la última verificación no son
+atómicos con la red; no se garantiza exactamente una entrega. Persisten todos
+los bloqueos de seguridad del gateway owner, legacy y gestión de claves/retención.
+El resultado NO autoriza activar flags, migraciones ni vincular WhatsApp.

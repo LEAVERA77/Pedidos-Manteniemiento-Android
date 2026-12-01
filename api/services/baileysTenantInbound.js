@@ -81,7 +81,7 @@ export function createBaileysTenantInbound({manager,guardStore,queue,handleBot,b
     const responseIndex=nextResponseIndex++;
     // No enviar una respuesta posterior si una anterior falló o quedó incierta.
     const result=previousReply.then(prior=>prior?.ok
-     ? queue.enqueue({tenantId,jid,text,getSocket,messageKey:message.key,responseIndex,automatic:true})
+     ? queue.enqueue({tenantId,jid,text,getSocket,messageKey:message.key,responseIndex,inboundAt:timestamp,automatic:true})
      : {ok:false,error:'prior_response_unresolved'}).catch(()=>({ok:false,error:'prior_response_unresolved'}));
     previousReply=result;
     return result;

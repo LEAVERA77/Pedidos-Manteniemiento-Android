@@ -11,13 +11,14 @@ import {withBaileysTenantFence} from './baileysTenantFence.js';
 import {withTransaction} from '../db/neon.js';
 
 export function createBaileysTenantRuntime({managerDependencies,guardStore,safety,resolveTrusted,buildPayload,
- extractText,isStop,handleBot,sleep,now,random,fencePolicyTransactions=false,deliveryLedger=null,transaction=withTransaction}={}){
+ extractText,isStop,handleBot,sleep,now,random,fencePolicyTransactions=false,deliveryLedger=null,responseOutbox=null,transaction=withTransaction}={}){
  if(!managerDependencies || !guardStore || !safety ||
     [handleBot,buildPayload,extractText,isStop,resolveTrusted,guardStore.recordInbound,guardStore.isReplyWindowOpen,
      safety.recordStop,safety.pauseTenant,safety.checkForSend].some(f=>typeof f!=='function'))
   throw Error('Dependencias del motor Baileys incompletas');
  if(typeof fencePolicyTransactions!=='boolean'||typeof transaction!=='function' ||
-    (deliveryLedger!==null&&(!fencePolicyTransactions||typeof deliveryLedger.claim!=='function'||typeof deliveryLedger.markTransportReturned!=='function')))throw Error('Configuración de fencing inválida');
+    (deliveryLedger!==null&&(!fencePolicyTransactions||typeof deliveryLedger.claim!=='function'||typeof deliveryLedger.markTransportReturned!=='function')) ||
+    (responseOutbox!==null&&(!fencePolicyTransactions||deliveryLedger!==null||['prepare','beginAttempt','markTransportReturned'].some(k=>typeof responseOutbox[k]!=='function'))))throw Error('Configuración de fencing inválida');
  let bridge;
  const manager=createBaileysTenantManager({...managerDependencies,onInbound:args=>bridge.onInbound(args)});
  const transactionForTenant=fencePolicyTransactions
@@ -29,6 +30,11 @@ export function createBaileysTenantRuntime({managerDependencies,guardStore,safet
   checkAndReserve:args=>policy.checkAndReserve(args),
   checkBeforeSend:args=>policy.checkBeforeSend(args),
   assertLease:id=>manager.assertHeld(id),
+  ...(responseOutbox?{
+   prepareReply:args=>responseOutbox.prepare({fence:manager.fenceFor(args.tenantId),payload:{jid:args.jid,eventId:args.messageKey?.id,responseIndex:args.responseIndex,text:args.text,inboundAt:args.inboundAt}}),
+   beginReply:args=>responseOutbox.beginAttempt({fence:manager.fenceFor(args.tenantId),id:args.id}),
+   markReplyReturned:args=>responseOutbox.markTransportReturned({fence:manager.fenceFor(args.tenantId),id:args.id,attemptToken:args.attemptToken}),
+  }:{}),
   ...(deliveryLedger?{
    claimDelivery:args=>deliveryLedger.claim({...args,transaction:work=>transactionForTenant(args.tenantId,work)}),
    markTransportReturned:args=>deliveryLedger.markTransportReturned({...args,transaction:work=>transactionForTenant(args.tenantId,work)}),

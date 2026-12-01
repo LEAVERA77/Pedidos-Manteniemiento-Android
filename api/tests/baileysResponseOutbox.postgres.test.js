@@ -1,5 +1,6 @@
 /** Solo PostgreSQL local descartable. No conecta ni envía a WhatsApp. */
-import {afterAll,beforeAll,describe,expect,it} from 'vitest';
+import {afterAll,beforeAll,describe,expect,it,vi} from 'vitest';
+import {EventEmitter} from 'node:events';
 import {randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import pg from 'pg';
@@ -7,7 +8,7 @@ import {acquireBaileysTenantLease} from '../services/baileysTenantLease.js';
 const dsn=process.env.CAMPO_OFFLINE_TEST_DATABASE_URL||'';
 if(dsn){const u=new URL(dsn);if(!['postgres:','postgresql:'].includes(u.protocol)||u.hostname!=='127.0.0.1'||u.port!=='55442'||u.pathname!=='/campo_offline_test'||u.search||u.hash)throw Error('Solo PostgreSQL local descartable');}
 describe.skipIf(!dsn)('outbox cifrada experimental: sin transporte real',()=>{
- let control,pool,url,created=false,createBaileysResponseOutbox,apiDb;
+ let control,pool,url,created=false,createBaileysResponseOutbox,createRuntime,createGuard,apiDb;
  const originalDb=process.env.DB_CONNECTION;
  const name='gn_outbox_test_'+randomBytes(12).toString('hex');
  const keyBase64=Buffer.alloc(32,12).toString('base64');
@@ -20,10 +21,13 @@ describe.skipIf(!dsn)('outbox cifrada experimental: sin transporte real',()=>{
   const u=new URL(dsn);u.pathname='/'+name;url=u.toString();pool=new pg.Pool({connectionString:url});
   process.env.DB_CONNECTION=url;apiDb=await import('../db/neon.js');
   ({createBaileysResponseOutbox}=await import('../services/baileysResponseOutbox.js'));
-  await pool.query('CREATE TABLE public.clientes(id INTEGER PRIMARY KEY); INSERT INTO public.clientes VALUES(1),(2)');
-  for(const f of ['baileys_tenant_fence.sql','baileys_tenant_response_outbox.sql']){
+  ({createBaileysTenantRuntime:createRuntime}=await import('../services/baileysTenantRuntime.js'));
+  ({createBaileysGuard:createGuard}=await import('../services/baileysGuard.js'));
+  await pool.query('CREATE TABLE public.clientes(id INTEGER PRIMARY KEY); CREATE TABLE public.usuarios(id INTEGER PRIMARY KEY); INSERT INTO public.clientes VALUES(1),(2)');
+  for(const f of ['baileys_tenant_fence.sql','baileys_tenant_response_outbox.sql','baileys_warmup_state.sql']){
    const ddl=readFileSync(new URL('../db/migrations/'+f,import.meta.url),'utf8');await pool.query(ddl);await pool.query(ddl);
   }
+  await pool.query('INSERT INTO baileys_warmup_state(tenant_id,warmup_forced_ready) VALUES(1,true),(2,true)');
  });
  afterAll(async()=>{await apiDb?.pool.end();await pool?.end();if(created)await control.query(`DROP DATABASE "${name}"`);await control?.end();if(originalDb===undefined)delete process.env.DB_CONNECTION;else process.env.DB_CONNECTION=originalDb});
  it('prepara una vez, aísla entidad y conserva el contenido cifrado',async()=>{
@@ -93,6 +97,47 @@ describe.skipIf(!dsn)('outbox cifrada experimental: sin transporte real',()=>{
    await pool.query('ALTER TABLE baileys_tenant_response_outbox RENAME TO outbox_ausente_temporal');
    try{await expect(box.list({fence,state:'prepared'})).rejects.toThrow();await expect(box.prepare({fence,payload:payload('sin-tabla')})).rejects.toThrow()}
    finally{await pool.query('ALTER TABLE outbox_ausente_temporal RENAME TO baileys_tenant_response_outbox')}
+  }finally{await owner?.release()}
+ });
+ it('runtime experimental conecta outbox fenced y no reenvía tras fallo incierto y reinicio simulado',async()=>{
+  const box=store(),outcomes=[],sockets=[];const jid='5493436980000@s.whatsapp.net';
+  const settings={responseOutbox:box,transaction:tx,fencePolicyTransactions:true,
+   guardStore:{recordInbound:async()=>({accepted:true,respond:true}),isReplyWindowOpen:async()=>true,checkAndReserve:async()=>({allowed:true})},
+   safety:{recordStop:async()=>{},pauseTenant:async()=>{},checkForSend:async()=>({allowed:true})},resolveTrusted:async()=>true,
+   managerDependencies:{acquireLease:id=>lease(id),loadAuth:async()=>({state:{creds:{},keys:{get:async()=>({}),set:async()=>{}}},saveCreds:async()=>{},flush:async()=>{}}),
+    makeSocket:async()=>{const s={ev:new EventEmitter(),ws:{close:vi.fn()},readMessages:vi.fn(async()=>{}),sendPresenceUpdate:vi.fn(async()=>{}),sendMessage:vi.fn(async()=>{throw Error('red incierta')})};sockets.push(s);return s;},makeQr:async()=>''},
+   extractText:m=>m.message.conversation,isStop:t=>t==='STOP',buildPayload:async()=>({}),sleep:async()=>{},random:()=>0,
+   handleBot:async(_p,tenant,{sendReply,senderDigits})=>outcomes.push(await sendReply({tenantId:tenant,toDigits:senderDigits,bodyText:'respuesta privada'}))};
+  expect(()=>createRuntime({...settings,fencePolicyTransactions:false})).toThrow(/fencing/);
+  expect(()=>createRuntime({...settings,deliveryLedger:{claim:async()=>{},markTransportReturned:async()=>{}}})).toThrow(/fencing/);
+  const event={type:'notify',messages:[{key:{remoteJid:jid,id:'runtime-outbox'},messageTimestamp:Math.floor(Date.now()/1000),message:{conversation:'hola'}}]};
+  let runtime=createRuntime(settings);
+  try{
+   await runtime.start(1);sockets[0].ev.emit('connection.update',{connection:'open'});await vi.waitFor(()=>expect(runtime.status(1).status).toBe('connected'));
+   sockets[0].ev.emit('messages.upsert',event);await vi.waitFor(()=>expect(outcomes).toHaveLength(1));
+   expect(outcomes[0]).toMatchObject({ok:false,error:'delivery_unknown',deliveryUnknown:true});expect(sockets[0].sendMessage).toHaveBeenCalledTimes(1);
+   expect((await pool.query("SELECT count(*)::int n FROM baileys_tenant_response_outbox WHERE tenant_id=1 AND state='attempt_started'")).rows[0].n).toBeGreaterThan(0);
+   await runtime.stop(1);runtime=createRuntime(settings);await runtime.start(1);
+   sockets[1].ev.emit('connection.update',{connection:'open'});await vi.waitFor(()=>expect(runtime.status(1).status).toBe('connected'));
+   sockets[1].ev.emit('messages.upsert',event);await vi.waitFor(()=>expect(outcomes).toHaveLength(2));
+   expect(outcomes[1]).toMatchObject({ok:false,error:'duplicate_or_unresolved_delivery'});expect(sockets[1].sendMessage).not.toHaveBeenCalled();
+  }finally{await runtime.stop(1)}
+ });
+ it('cola con PostgreSQL confirma retorno y conserva preparado si la política niega',async()=>{
+  let owner;try{owner=await lease(1);const fence=owner.fence,box=store(),sent=vi.fn(async()=>({id:'simulado'}));
+   const sock={readMessages:async()=>{},sendPresenceUpdate:async()=>{},sendMessage:sent};let windowOpen=true,lastId;
+   const make=()=>createGuard({assertLease:async()=>owner.assertHeld(),isReplyWindowOpen:async()=>windowOpen,checkAndReserve:async()=>({allowed:true}),checkBeforeSend:async()=>({allowed:true}),sleep:async()=>{},random:()=>0,
+    prepareReply:async args=>{const r=await box.prepare({fence,payload:{jid:args.jid,eventId:args.messageKey.id,responseIndex:args.responseIndex,text:args.text,inboundAt:args.inboundAt}});lastId=r.id;return r;},
+    beginReply:args=>box.beginAttempt({fence,id:args.id}),markReplyReturned:args=>box.markTransportReturned({fence,id:args.id,attemptToken:args.attemptToken})});
+   const job={tenantId:1,jid:'5493436980000@s.whatsapp.net',text:'respuesta',messageKey:{id:'cola-exitosa'},responseIndex:0,inboundAt:1700000000000,getSocket:()=>sock};
+   expect((await make().enqueue(job)).ok).toBe(true);expect(sent).toHaveBeenCalledTimes(1);
+   const done=await box.list({fence,state:'transport_returned'});expect(done.length).toBeGreaterThan(0);
+   expect((await make().enqueue(job)).error).toBe('duplicate_or_unresolved_delivery');expect(sent).toHaveBeenCalledTimes(1);
+   windowOpen=false;const deferred={...job,messageKey:{id:'cola-denegada'}};
+   expect((await make().enqueue(deferred)).error).toBe('outside_reply_window_or_muted');
+   const matched=await box.inspect({fence,id:lastId});expect(matched.payload.eventId).toBe('cola-denegada');
+   expect(matched.state).toBe('prepared');windowOpen=true;
+   expect((await make().enqueue(deferred)).error).toBe('duplicate_or_unresolved_delivery');expect(sent).toHaveBeenCalledTimes(1);
   }finally{await owner?.release()}
  });
  it('valida entradas, límites e identidad sin escribir',async()=>{
