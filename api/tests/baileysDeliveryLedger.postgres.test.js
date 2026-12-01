@@ -71,6 +71,18 @@ describe.skipIf(!dsn)('libro experimental para evitar reintentos de red',()=>{
    }finally{await next?.release()}
   }finally{await owner?.release()}
  });
+ it('sin tabla de libro no envía y conserva la ausencia hasta recuperación supervisada',async()=>{
+  let owner;try{owner=await lease(1);const tx=work=>fenced(owner.fence,work);
+   const sent=vi.fn(async()=>({id:'simulado'})),socket={sendMessage:sent,sendPresenceUpdate:async()=>{}};
+   const guard=guardFactory({isReplyWindowOpen:async()=>true,checkAndReserve:async()=>({allowed:true}),checkBeforeSend:async()=>({allowed:true}),assertLease:async()=>{},sleep:async()=>{},random:()=>0,
+    claimDelivery:args=>ledger.claim({...args,transaction:tx}),markTransportReturned:args=>ledger.markTransportReturned({...args,transaction:tx})});
+   await pool.query('ALTER TABLE baileys_tenant_delivery_ledger RENAME TO ledger_temporalmente_inaccesible');
+   try{
+    const r=await guard.enqueue({tenantId:1,jid,text:'respuesta',getSocket:()=>socket,messageKey:{id:'sin-libro'}});
+    expect(r).toMatchObject({ok:false,error:'guard_unavailable'});expect(sent).not.toHaveBeenCalled();
+   }finally{await pool.query('ALTER TABLE ledger_temporalmente_inaccesible RENAME TO baileys_tenant_delivery_ledger')}
+  }finally{await owner?.release()}
+ });
  it('una baja observada después de reservar impide enviar y no reintenta',async()=>{
   let owner;try{owner=await lease(1);const tx=work=>fenced(owner.fence,work),sent=vi.fn(async()=>({}));
    const socket={sendMessage:sent,sendPresenceUpdate:async()=>{}};let checks=0;

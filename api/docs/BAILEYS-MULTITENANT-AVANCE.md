@@ -366,3 +366,20 @@ Validación ampliada por repositorio: suite API con PostgreSQL local descartable
 tres bases locales dedicadas y aprobaron (una prueba permanece omitida). Se
 corrió Chromium local con dos pestañas tres veces por repo. Esto no sustituye
 las pruebas y revisiones de producción indicadas arriba.
+
+
+## Libro obligatorio en la composición configurada experimental
+
+El factory `createBaileysTenantConfiguredRuntime` ahora crea e inyecta el
+libro durable, siempre con fencing. Si falta la clave HMAC válida, no crea el
+motor; si la tabla falta o la reserva falla, la cola no transmite. Esto sigue
+siendo un factory no iniciado en server.js: NO protege el socket legacy ni
+habilita el modo multitenant. La migración del libro no se ha aplicado en remoto.
+
+La política es deliberadamente conservadora: un único intento por evento, no
+exactly-once. Puede bloquear múltiples respuestas válidas y perder una respuesta
+si la reserva se registró antes de una caída. No borrar reservas, rotar claves o
+restaurar tablas desfasadas sin procedimiento: comprometería la deduplicación.
+Faltan UX y reconciliación auditada de resultados inciertos, retención, respaldo,
+pruebas reales del bot y de varias réplicas, mitigación del gateway SQL y una
+transición de sesión legacy supervisada. No vincular un número ni activar flags.
