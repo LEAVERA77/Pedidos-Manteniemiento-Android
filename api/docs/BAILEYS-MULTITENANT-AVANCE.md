@@ -495,3 +495,42 @@ sin enviar. STOP o cambio de lease después de la última verificación no son
 atómicos con la red; no se garantiza exactamente una entrega. Persisten todos
 los bloqueos de seguridad del gateway owner, legacy y gestión de claves/retención.
 El resultado NO autoriza activar flags, migraciones ni vincular WhatsApp.
+
+
+### Preparación temprana en la cola inyectable
+
+La cola experimental empieza a guardar la respuesta cifrada en cuanto admite
+el trabajo, sin esperar a que termine el envío anterior; solo los envíos
+continúan serializados por entidad. Se comprueba el lease y socket antes de
+preparar; un fallo o límite de capacidad falla cerrado y no envía. La operación
+y la key se copian al entrar para evitar cambios mientras esperan. PostgreSQL
+local ensayó dos respuestas: la segunda quedó `prepared` mientras la primera
+estaba bloqueada y se preservó el orden al enviar con socket simulado.
+
+Esto reduce, no elimina, la ventana de pérdida. La escritura es asíncrona y una
+caída antes del commit la pierde; deduplicación de entrada y lógica del bot
+siguen separadas. La segunda respuesta al MISMO evento puede no ser encolada
+hasta concluir la primera, y la cola llena no la prepara. No hay recuperación
+manual ni automática, ni atómico con cuota o efectos de negocio; no demuestra
+entrega. Sigue sin integrarse al runtime configurado ni habilitarse en servidor.
+
+
+### Pausa separada de legacy preparada para transición, no activada
+
+`BAILEYS_LEGACY_SUSPENDED=true` bloquea los puntos existentes de inicio y envío
+Baileys global, QR, reset y consola global; por defecto queda desactivado y no
+cambia el proveedor o la sesión. Es independiente de BAILEYS_MULTITENANT_ENABLED
+y SQL_GATEWAY_DISABLED, por lo que no desactiva el gateway SQL por sí solo.
+La lógica normal permanece si ambas flags están apagadas. Tests con socket/DB
+simulados verifican que si la pausa está presente ANTES del arranque no carga
+credenciales ni inicia socket y bloquea consola, envío y reset. No se cambió
+la configuración de Render y no debe activarse sin un plan supervisado.
+
+NO es un corte transaccional: no cierra automáticamente sockets de procesos
+existentes, no drena trabajo en vuelo, no detiene procesos viejos sin esta
+versión ni revoca envíos ya iniciados. `creds.update` podría seguir actuando en
+un socket anterior; no se garantiza registro STOP durante la pausa. El corte
+requiere detener y comprobar todas las réplicas antiguas y el tráfico, respaldo
+y monitoreo; pausar también interrumpe WhatsApp. No implica que multitenant esté
+listo ni permite migrar sesión automáticamente. Un rollback que vuelva a iniciar
+credenciales antiguas requiere revisión por obsolescencia del estado Signal.

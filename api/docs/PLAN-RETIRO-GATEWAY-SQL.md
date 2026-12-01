@@ -462,3 +462,25 @@ La migración aditiva aún no se ejecutó fuera de pruebas; requiere comprobar e
 tipo real de `fecha_inicio`, compatibilidad de consumidores, permisos, locks,
 respaldo y rollback. Sin esa migración la operación v2 se revierte. El trigger
 productivo de primera asignación sigue contradiciendo el comportamiento pedido.
+
+
+### Preflight parcial de privilegios de gateway (solo ensayo local)
+
+`baileysGatewayIsolationPreflight.js` inspecciona en la conexión de diagnóstico
+los permisos efectivos y de roles alcanzables, incluidos grupos NOINHERIT que
+podrían habilitarse por SET ROLE, sobre una lista fija de tablas Baileys.
+Rechaza tablas ausentes, acceso a tablas o columnas, capacidades de CREATE,
+roles peligrosos y SECURITY DEFINER no del catálogo ejecutables. No cambia
+permisos ni se conecta automáticamente a producción y no cierra el gateway.
+Prueba PostgreSQL local con roles/BD aleatorios cubre grants directos/PUBLIC,
+permiso de columna heredable por SET ROLE, CREATE y funciones definidoras.
+
+Incluso un `passed` solo significa que esas comprobaciones puntuales en esa
+conexión y momento pasaron, NO que exista aislamiento. No contempla todas las
+extensiones, conexiones, tablas, réplicas, funciones del sistema, vectores
+de escalamiento o cambios posteriores, ni verifica destino, transacciones en
+curso, rutas del bot ni permisos sobre datos de otras empresas. NO debe usarse
+como única condición de activación. La API actual usa owner y por ello falla la
+revisión; cambiar roles o cortar el gateway sin migrar consumidores rompe la
+aplicación. Preparar roles mínimos, pruebas de todas las operaciones, TLS y
+rollback supervisado antes de cualquier cambio real.

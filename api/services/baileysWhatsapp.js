@@ -19,6 +19,7 @@ import {
   consumeBaileysMediaBuffer,
 } from "./baileysMediaStore.js";
 import { normalizeWhatsAppRecipientForMeta } from "./metaWhatsapp.js";
+import { legacyBaileysBlockReason } from "./baileysLegacyMode.js";
 import { handleInboundMetaWhatsAppPayload } from "./whatsappBotMeta.js";
 import { logWhatsappMensajeRecibido } from "./whatsappNotificacionesLog.js";
 import { isBaileysBroadcastStop, recordBaileysBroadcastStop, pauseBaileysBroadcastForUnresolvedStop, tripLocalBaileysBroadcastStop } from "./baileysBroadcastSafety.js";
@@ -248,11 +249,10 @@ function registerShutdownHooksOnce() {
 
 // En un corte futuro a multitenant, ninguna vía puede iniciar la sesión global.
 // No cambiar este flag en caliente: detener los procesos legacy antes del corte.
-function legacyBaileysBlocked() {
-  return String(process.env.BAILEYS_MULTITENANT_ENABLED || "").trim().toLowerCase() === "true";
-}
+function legacyBaileysBlocked() { return legacyBaileysBlockReason() !== null; }
 function assertLegacyBaileysAllowed() {
-  if (legacyBaileysBlocked()) throw new Error("baileys_legacy_disabled_in_multitenant_mode");
+  const reason=legacyBaileysBlockReason();
+  if (reason) throw new Error(reason);
 }
 export async function startBaileys() {
   assertLegacyBaileysAllowed();
@@ -609,7 +609,7 @@ async function resolveOutboundJid(toDigits, currentSock) {
 }
 
 export async function sendText(to, body) {
-  if (legacyBaileysBlocked()) return {ok:false,error:"baileys_legacy_disabled_in_multitenant_mode"};
+  if (legacyBaileysBlocked()) return {ok:false,error:legacyBaileysBlockReason()};
   if (!sock || connectionStatus !== "connected") {
     return {
       ok: false,
@@ -624,7 +624,7 @@ export async function sendText(to, body) {
   if (!jid) {
     return { ok: false, error: "invalid_recipient" };
   }
-  if (legacyBaileysBlocked()) return {ok:false,error:"baileys_legacy_disabled_in_multitenant_mode"};
+  if (legacyBaileysBlocked()) return {ok:false,error:legacyBaileysBlockReason()};
   try {
     const res = await sock.sendMessage(jid, { text });
     console.log("[baileys] mensaje enviado:", {

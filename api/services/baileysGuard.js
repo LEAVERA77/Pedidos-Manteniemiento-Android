@@ -15,18 +15,11 @@ export function createBaileysGuard({checkAndReserve,checkBeforeSend,isReplyWindo
     return Number.isSafeInteger(tenant)&&tenant>0&&tenant<=2147483647 &&
       typeof jid==='string'&&/^\d{8,22}@(s\.whatsapp\.net|lid)$/.test(jid) && typeof text==='string'&&!!text.trim();
   }
-  async function send(q,job){
+  async function send(q,job,outboxId=null){
     const {tenantId,jid,text,getSocket,messageKey,responseIndex=0,inboundAt,automatic=true}=job;
     if(!valid(tenantId,jid,text)||typeof getSocket!=='function'||!Number.isSafeInteger(responseIndex)||responseIndex<0||responseIndex>7)return {ok:false,error:'invalid_params'};
-    let tried=false,composingSock=null,outboxId=null,outboxToken=null;
+    let tried=false,composingSock=null,outboxToken=null;
     try {
-      if(prepareReply){
-        await assertLease(tenantId);
-        if(!getSocket())return {ok:false,error:'not_connected'};
-        const draft=await prepareReply({tenantId,jid,text:text.trim(),messageKey,responseIndex,inboundAt});
-        if(!draft?.created || draft.state!=='prepared' || typeof draft.id!=='string')return {ok:false,error:'duplicate_or_unresolved_delivery'};
-        outboxId=draft.id;
-      }
       const since=now()-q.lastAttempt;
       if(q.lastAttempt!==null)await wait(Math.max(0,q.nextGap-since));
       if(!await isReplyWindowOpen({tenantId,jid,automatic}))return {ok:false,error:'outside_reply_window_or_muted'};
@@ -109,12 +102,25 @@ export function createBaileysGuard({checkAndReserve,checkBeforeSend,isReplyWindo
   }
   function enqueue(job){
     const tenant=job?.tenantId;
-    if(!valid(tenant,job?.jid,job?.text)||typeof job?.getSocket!=='function')return Promise.resolve({ok:false,error:'invalid_params'});
+    const responseIndex=job?.responseIndex??0;
+    if(!valid(tenant,job?.jid,job?.text)||typeof job?.getSocket!=='function'||!Number.isSafeInteger(responseIndex)||responseIndex<0||responseIndex>7)
+      return Promise.resolve({ok:false,error:'invalid_params'});
     let q=queues.get(tenant);
     if(!q){q={tail:Promise.resolve(),pending:0,lastAttempt:null,nextGap:0};queues.set(tenant,q);}
     if(q.pending>=maxQueue)return Promise.resolve({ok:false,error:'queue_full'});
+    // Congelar los valores de esta operación para que no cambien mientras espera.
+    const task={...job,responseIndex,messageKey:job.messageKey?{...job.messageKey}:job.messageKey};
     q.pending++;
-    const run=q.tail.then(()=>send(q,job));
+    // La preparación empieza inmediatamente; el envío sigue serializado por tenant.
+    // Hasta que la transacción confirme no existe garantía durable alguna.
+    const prepared=prepareReply ? Promise.resolve().then(async()=>{
+      await assertLease(tenant);
+      if(!task.getSocket())return {ok:false,error:'not_connected'};
+      const draft=await prepareReply({tenantId:tenant,jid:task.jid,text:task.text.trim(),messageKey:task.messageKey,responseIndex,inboundAt:task.inboundAt});
+      if(!draft?.created||draft.state!=='prepared'||typeof draft.id!=='string')return {ok:false,error:'duplicate_or_unresolved_delivery'};
+      return {ok:true,id:draft.id};
+    }).catch(()=>({ok:false,error:'guard_unavailable',deliveryUnknown:false})) : Promise.resolve({ok:true,id:null});
+    const run=q.tail.then(async()=>{const staged=await prepared;return staged.ok?send(q,task,staged.id):staged;});
     q.tail=run.catch(()=>{}).finally(()=>{q.pending--});
     return run;
   }

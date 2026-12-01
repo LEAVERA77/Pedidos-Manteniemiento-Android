@@ -81,6 +81,23 @@ describe('outbox en cola experimental',()=>{
   f=setup();f.deps.markReplyReturned.mockRejectedValue(Error('db'));
   expect(await f.guard.enqueue(f.job)).toMatchObject({ok:false,error:'delivery_unknown',deliveryUnknown:true});expect(f.sock.sendMessage).toHaveBeenCalledTimes(1);
  });
+ it('no prepara ni envía trabajo inválido o más allá de la capacidad',async()=>{
+  let release;const gate=new Promise(r=>{release=r}),f=setup();
+  f.deps.beginReply.mockImplementation(async()=>{await gate;return {started:false}});
+  const bounded=createBaileysGuard({...f.deps,maxQueue:1});
+  expect((await bounded.enqueue({...f.job,responseIndex:8})).error).toBe('invalid_params');
+  expect(f.deps.prepareReply).not.toHaveBeenCalled();
+  const first=bounded.enqueue(f.job);await vi.waitFor(()=>expect(f.deps.beginReply).toHaveBeenCalledOnce());
+  expect((await bounded.enqueue({...f.job,messageKey:{id:'otro'}})).error).toBe('queue_full');
+  expect(f.deps.prepareReply).toHaveBeenCalledOnce();release();await first;
+ });
+ it('congela mensaje y texto mientras espera preparación',async()=>{
+  let release;const gate=new Promise(r=>{release=r}),f=setup();
+  f.deps.prepareReply.mockImplementation(async()=>{await gate;return {created:true,state:'prepared',id:'id'}});
+  const pending=f.guard.enqueue(f.job);f.job.text='alterado';f.job.messageKey.id='otro';release();
+  expect((await pending).ok).toBe(true);expect(f.sock.sendMessage).toHaveBeenCalledWith('5493436980000@s.whatsapp.net',{text:'respuesta'});
+  expect(f.deps.prepareReply.mock.calls[0][0].messageKey.id).toBe('id');
+ });
  it('exige las tres funciones y excluye combinar outbox con el libro anterior',()=>{
   const base={checkAndReserve:async()=>{},checkBeforeSend:async()=>{},isReplyWindowOpen:async()=>{},assertLease:async()=>{}};
   expect(()=>createBaileysGuard({...base,prepareReply:async()=>{}})).toThrow(/verificadores/);

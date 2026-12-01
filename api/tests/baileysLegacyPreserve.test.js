@@ -26,3 +26,21 @@ describe('sesión legacy: conservar credenciales ante logout o sesión dañada',
   await handler({connection:'open',qr:'old'});expect(getBaileysStatus().status).toBe('needs_relink');
  });
 });
+
+
+describe('pausa legacy preparada antes del arranque',()=>{
+ it('con WHATSAPP_PROVIDER=baileys no lee credenciales ni crea socket si está suspendido',async()=>{
+  const old=process.env.BAILEYS_LEGACY_SUSPENDED,provider=process.env.WHATSAPP_PROVIDER,multi=process.env.BAILEYS_MULTITENANT_ENABLED;
+  process.env.BAILEYS_LEGACY_SUSPENDED='true';process.env.WHATSAPP_PROVIDER='baileys';delete process.env.BAILEYS_MULTITENANT_ENABLED;
+  vi.resetModules();mocks.sockets.length=0;mocks.clear.mockClear();mocks.load.mockClear();
+  try{
+   const {initBaileysIfConfigured,startBaileys}=await import('../services/baileysWhatsapp.js');
+   initBaileysIfConfigured();await Promise.resolve();
+   expect(mocks.load).not.toHaveBeenCalled();expect(mocks.clear).not.toHaveBeenCalled();expect(mocks.sockets).toHaveLength(0);
+   await expect(startBaileys()).rejects.toThrow('baileys_legacy_suspended');
+  }finally{
+   for(const [key,value] of [['BAILEYS_LEGACY_SUSPENDED',old],['WHATSAPP_PROVIDER',provider],['BAILEYS_MULTITENANT_ENABLED',multi]])
+    if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+ });
+});

@@ -140,6 +140,21 @@ describe.skipIf(!dsn)('outbox cifrada experimental: sin transporte real',()=>{
    expect((await make().enqueue(deferred)).error).toBe('duplicate_or_unresolved_delivery');expect(sent).toHaveBeenCalledTimes(1);
   }finally{await owner?.release()}
  });
+ it('guarda la segunda respuesta mientras otra espera en la cola, sin adelantar su envío',async()=>{
+  let owner,release;const blocked=new Promise(r=>{release=r});try{
+   owner=await lease(1);const fence=owner.fence,box=store(),ids={},sent=vi.fn(async()=>({id:'simulado'}));let first=true;
+   const sock={readMessages:async()=>{},sendPresenceUpdate:async()=>{},sendMessage:sent};
+   const guard=createGuard({assertLease:async()=>owner.assertHeld(),isReplyWindowOpen:async()=>true,checkAndReserve:async()=>({allowed:true}),
+    checkBeforeSend:async()=>{if(first){first=false;await blocked}return {allowed:true}},sleep:async()=>{},random:()=>0,
+    prepareReply:async a=>{const r=await box.prepare({fence,payload:{jid:a.jid,eventId:a.messageKey.id,responseIndex:a.responseIndex,text:a.text,inboundAt:a.inboundAt}});ids[a.messageKey.id]=r.id;return r;},
+    beginReply:a=>box.beginAttempt({fence,id:a.id}),markReplyReturned:a=>box.markTransportReturned({fence,id:a.id,attemptToken:a.attemptToken})});
+   const job=id=>({tenantId:1,jid:'5493436980000@s.whatsapp.net',text:'respuesta',messageKey:{id},responseIndex:0,inboundAt:1700000000000,getSocket:()=>sock});
+   const one=guard.enqueue(job('primero-bloqueado'));await vi.waitFor(()=>expect(first).toBe(false));
+   const two=guard.enqueue(job('segundo-en-espera'));await vi.waitFor(()=>expect(ids['segundo-en-espera']).toBeDefined());
+   const saved=await box.inspect({fence,id:ids['segundo-en-espera']});expect(saved.state).toBe('prepared');expect(saved.payload.eventId).toBe('segundo-en-espera');expect(sent).not.toHaveBeenCalled();
+   release();expect((await one).ok).toBe(true);expect((await two).ok).toBe(true);expect(sent).toHaveBeenCalledTimes(2);
+  }finally{release?.();await owner?.release()}
+ });
  it('valida entradas, límites e identidad sin escribir',async()=>{
   let owner;try{owner=await lease(1);const box=store(),fence=owner.fence;
    const before=(await pool.query('SELECT count(*)::int n FROM baileys_tenant_response_outbox')).rows[0].n;

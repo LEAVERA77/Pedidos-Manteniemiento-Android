@@ -43,6 +43,7 @@ import {
   startBaileys,
   resetBaileysSessionAndReconnect,
 } from "../services/baileysWhatsapp.js";
+import { legacyBaileysBlockReason } from "../services/baileysLegacyMode.js";
 import { whapiWebhookToMetaShapedPayload } from "../services/whapiWebhookAdapter.js";
 import { processWhapiBroadcastComplianceMessages } from "../services/whapiBroadcastComplianceInbound.js";
 
@@ -395,9 +396,10 @@ const baileysLinkLimiter = rateLimit({
 // Bloquear TODA la consola global al preparar un corte multitenant, antes de
 // selección, limpieza de conversaciones, reset o exposición del QR.
 router.use("/baileys", (req, res, next) => {
-  if (String(process.env.BAILEYS_MULTITENANT_ENABLED || "").trim().toLowerCase() === "true") {
+  const blocked=legacyBaileysBlockReason();
+  if (blocked) {
     res.set("Cache-Control", "no-store");
-    return res.status(503).json({ok:false,error:"baileys_legacy_disabled_in_multitenant_mode"});
+    return res.status(503).json({ok:false,error:blocked});
   }
   return next();
 });

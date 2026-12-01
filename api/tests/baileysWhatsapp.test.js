@@ -133,6 +133,22 @@ describe("corte experimental multitenant: sesión global desactivada", () => {
   });
 });
 
+describe("pausa experimental del Baileys global independiente del gateway", () => {
+  it("impide iniciar, enviar, ver QR y reset sin activar multitenant", async () => {
+    const old=process.env.BAILEYS_LEGACY_SUSPENDED, multi=process.env.BAILEYS_MULTITENANT_ENABLED;
+    delete process.env.BAILEYS_MULTITENANT_ENABLED;process.env.BAILEYS_LEGACY_SUSPENDED=" true ";
+    try {
+      await expect(startBaileys()).rejects.toThrow("baileys_legacy_suspended");
+      await expect(resetBaileysSessionAndReconnect()).rejects.toThrow("baileys_legacy_suspended");
+      expect(await sendText("5493436980000","hola")).toMatchObject({ok:false,error:"baileys_legacy_suspended"});
+      expect(getBaileysQrDataUrl()).toBeNull();
+    } finally {
+      if(old===undefined)delete process.env.BAILEYS_LEGACY_SUSPENDED;else process.env.BAILEYS_LEGACY_SUSPENDED=old;
+      if(multi===undefined)delete process.env.BAILEYS_MULTITENANT_ENABLED;else process.env.BAILEYS_MULTITENANT_ENABLED=multi;
+    }
+  });
+});
+
 describe("pgSslUrl — normalizePgConnectionString", () => {
   it("agrega uselibpqcompat=true cuando sslmode=require|prefer|verify-ca sin cert", () => {
     const url =

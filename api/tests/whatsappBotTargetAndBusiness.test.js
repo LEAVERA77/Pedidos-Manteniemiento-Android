@@ -670,3 +670,23 @@ describe("consola Baileys global durante corte multitenant", () => {
     }
   });
 });
+
+
+describe("consola Baileys global pausada por separado",()=>{
+ it("bloquea QR, estado, selección y reset sin activar multitenant ni tocar la DB",async()=>{
+  const old=process.env.BAILEYS_LEGACY_SUSPENDED,multi=process.env.BAILEYS_MULTITENANT_ENABLED;
+  delete process.env.BAILEYS_MULTITENANT_ENABLED;process.env.BAILEYS_LEGACY_SUSPENDED='true';
+  mockStartBaileys.mockClear();mockResetBaileys.mockClear();mockQuery.mockClear();
+  try{
+   const app=createTestWebhookApp();
+   for(const [method,path] of [['get','status'],['get','qr'],['post','select-tenant'],['post','reset-session']]){
+    const r=await request(app)[method](`/api/webhooks/whatsapp/baileys/${path}`).send({});
+    expect(r.status).toBe(503);expect(r.body.error).toBe('baileys_legacy_suspended');expect(r.headers['cache-control']).toBe('no-store');
+   }
+   expect(mockStartBaileys).not.toHaveBeenCalled();expect(mockResetBaileys).not.toHaveBeenCalled();expect(mockQuery).not.toHaveBeenCalled();
+  }finally{
+   if(old===undefined)delete process.env.BAILEYS_LEGACY_SUSPENDED;else process.env.BAILEYS_LEGACY_SUSPENDED=old;
+   if(multi===undefined)delete process.env.BAILEYS_MULTITENANT_ENABLED;else process.env.BAILEYS_MULTITENANT_ENABLED=multi;
+  }
+ });
+});
