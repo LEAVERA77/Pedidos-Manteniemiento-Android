@@ -73,7 +73,19 @@ export function createBaileysTenantInbound({manager,guardStore,queue,handleBot,b
    if(!inbound?.accepted)return {accepted:false,reason:inbound?.reason||'guard_denied'};
    if(!inbound.respond)return {accepted:true,reason:'suppressed'};
    const getSocket=()=>manager.socketFor(tenantId)===socket?socket:null;
-   const enqueue=text=>queue.enqueue({tenantId,jid,text,getSocket,messageKey:message.key,automatic:true});
+   // Orden asignado dentro del evento, nunca por el mensaje entrante ni por HTTP.
+   // El máximo limita respuestas accidentales; no reintenta huecos ni reinicia el bot.
+   let nextResponseIndex=0,previousReply=Promise.resolve({ok:true});
+   const enqueue=text=>{
+    if(nextResponseIndex>=8)return Promise.resolve({ok:false,error:'response_limit'});
+    const responseIndex=nextResponseIndex++;
+    // No enviar una respuesta posterior si una anterior falló o quedó incierta.
+    const result=previousReply.then(prior=>prior?.ok
+     ? queue.enqueue({tenantId,jid,text,getSocket,messageKey:message.key,responseIndex,automatic:true})
+     : {ok:false,error:'prior_response_unresolved'}).catch(()=>({ok:false,error:'prior_response_unresolved'}));
+    previousReply=result;
+    return result;
+   };
    if(inbound.storm){
     const result=await enqueue('Recibimos tu mensaje. Estamos atendiendo muchas consultas; intentá de nuevo más tarde.');
     return {accepted:true,reason:'storm',result};

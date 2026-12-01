@@ -14,8 +14,8 @@ export function createBaileysGuard({checkAndReserve,checkBeforeSend,isReplyWindo
       typeof jid==='string'&&/^\d{8,22}@(s\.whatsapp\.net|lid)$/.test(jid) && typeof text==='string'&&!!text.trim();
   }
   async function send(q,job){
-    const {tenantId,jid,text,getSocket,messageKey,automatic=true}=job;
-    if(!valid(tenantId,jid,text)||typeof getSocket!=='function')return {ok:false,error:'invalid_params'};
+    const {tenantId,jid,text,getSocket,messageKey,responseIndex=0,automatic=true}=job;
+    if(!valid(tenantId,jid,text)||typeof getSocket!=='function'||!Number.isSafeInteger(responseIndex)||responseIndex<0||responseIndex>7)return {ok:false,error:'invalid_params'};
     let tried=false,composingSock=null;
     try {
       const since=now()-q.lastAttempt;
@@ -62,9 +62,9 @@ export function createBaileysGuard({checkAndReserve,checkBeforeSend,isReplyWindo
       if(sock!==getSocket())return {ok:false,error:'socket_changed'};
       await assertLease(tenantId);
       if(claimDelivery){
-        // Un solo intento durable por evento; una caída antes del envío también
+        // Un intento durable por respuesta ordinal; una caída antes del envío también
         // queda incierta y NO se reintenta automáticamente.
-        const claim=await claimDelivery({tenantId,jid,messageKey});
+        const claim=await claimDelivery({tenantId,jid,messageKey,responseIndex});
         if(!claim?.claimed)return {ok:false,error:'duplicate_or_unresolved_delivery'};
         // La reserva no hace atómico el envío de red con STOP o con el lease.
         if(sock!==getSocket())return {ok:false,error:'socket_changed'};
@@ -77,7 +77,7 @@ export function createBaileysGuard({checkAndReserve,checkBeforeSend,isReplyWindo
       }
       tried=true;
       const data=await sock.sendMessage(jid,{text:text.trim()});
-      if(markTransportReturned)await markTransportReturned({tenantId,jid,messageKey});
+      if(markTransportReturned)await markTransportReturned({tenantId,jid,messageKey,responseIndex});
       return {ok:true,data};
     } catch(_) {
       // Podría haberse enviado antes de la excepción. No volver a transmitir automáticamente.

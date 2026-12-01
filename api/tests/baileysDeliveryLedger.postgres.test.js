@@ -39,6 +39,19 @@ describe.skipIf(!dsn)('libro experimental para evitar reintentos de red',()=>{
    expect(row).toHaveLength(2);expect(row[0].digest).not.toBe(row[1].digest);expect(JSON.stringify(row)).not.toContain('3436980000');expect(JSON.stringify(row)).not.toContain('msg-uno');
   }finally{await a?.release();await b?.release()}
  });
+ it('cada ordinal permite un intento, conserva el primero v1 y rechaza índices inválidos',async()=>{
+  let owner;try{owner=await lease(1);const tx=work=>fenced(owner.fence,work);
+   const base={tenantId:1,jid,messageKey:{id:'ordinales'},transaction:tx};
+   expect((await ledger.claim(base)).claimed).toBe(true);
+   expect((await ledger.claim({...base,responseIndex:0})).claimed).toBe(false);
+   const attempts=await Promise.all(Array.from({length:6},()=>ledger.claim({...base,responseIndex:1})));
+   expect(attempts.filter(a=>a.claimed)).toHaveLength(1);
+   expect((await ledger.claim({...base,responseIndex:2})).claimed).toBe(true);
+   for(const responseIndex of [-1,8,1.1,'1'])await expect(ledger.claim({...base,responseIndex})).rejects.toThrow(/Índice/);
+   await ledger.markTransportReturned({...base,responseIndex:1});
+   expect((await ledger.claim({...base,responseIndex:1})).claimed).toBe(false);
+  }finally{await owner?.release()}
+ });
  it('un token obsoleto no puede reservar ni confirmar',async()=>{
   let a,b;try{a=await lease(1);const old=a.fence;await a.release();b=await lease(1);
    const args={tenantId:1,jid,messageKey:{id:'msg-obsoleto'}};
@@ -93,7 +106,7 @@ describe.skipIf(!dsn)('libro experimental para evitar reintentos de red',()=>{
    checks=0;expect((await makeGuard().enqueue(job)).error).toBe('duplicate_or_unresolved_delivery');expect(sent).not.toHaveBeenCalled();
   }finally{await owner?.release()}
  });
- it('runtime conecta el libro fenced y solo deja una respuesta por evento',async()=>{
+ it('runtime conecta el libro fenced y permite respuestas ordinales sin duplicarlas',async()=>{
   const {createBaileysTenantRuntime}=await import('../services/baileysTenantRuntime.js');
   const sock={ev:new EventEmitter(),ws:{close:vi.fn()},readMessages:vi.fn(async()=>{}),sendPresenceUpdate:vi.fn(async()=>{}),sendMessage:vi.fn(async()=>({id:'ok-simulado'}))};
   const outcomes=[];
@@ -107,7 +120,8 @@ describe.skipIf(!dsn)('libro experimental para evitar reintentos de red',()=>{
   try{
    await runtime.start(1);sock.ev.emit('connection.update',{connection:'open'});await vi.waitFor(()=>expect(runtime.status(1).status).toBe('connected'));
    sock.ev.emit('messages.upsert',{type:'notify',messages:[{key:{remoteJid:jid,id:'runtime-ledger'},messageTimestamp:Math.floor(Date.now()/1000),message:{conversation:'hola'}}]});
-   await vi.waitFor(()=>expect(outcomes).toHaveLength(2));expect(outcomes[0].ok).toBe(true);expect(outcomes[1].error).toBe('duplicate_or_unresolved_delivery');expect(sock.sendMessage).toHaveBeenCalledTimes(1);
+   await vi.waitFor(()=>expect(outcomes).toHaveLength(2));expect(outcomes[0].ok).toBe(true);expect(outcomes[1].ok).toBe(true);expect(sock.sendMessage).toHaveBeenCalledTimes(2);
+   expect((await pool.query("SELECT count(*)::int AS n FROM baileys_tenant_delivery_ledger WHERE tenant_id=1 AND state='transport_returned'")).rows[0].n).toBeGreaterThanOrEqual(2);
   }finally{await runtime.stop(1)}
  });
  it('si el transporte retorna pero no se confirma en BD, se informa resultado incierto',async()=>{

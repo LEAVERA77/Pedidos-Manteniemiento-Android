@@ -383,3 +383,25 @@ restaurar tablas desfasadas sin procedimiento: comprometería la deduplicación.
 Faltan UX y reconciliación auditada de resultados inciertos, retención, respaldo,
 pruebas reales del bot y de varias réplicas, mitigación del gateway SQL y una
 transición de sesión legacy supervisada. No vincular un número ni activar flags.
+
+
+### Respuestas múltiples ordinales (experimental)
+
+En lugar de un único intento para todo el evento, el puente asigna hasta ocho
+ordinales correlativos al pedir una respuesta válida al remitente; se serializan
+y una falla, incluido resultado incierto, impide respuestas posteriores. El
+libro reclama (tenant, remitente canónico, ID de evento, ordinal); el ordinal
+cero conserva el digest anterior v1 y los posteriores usan otro dominio HMAC.
+No se acepta el ordinal desde WhatsApp o HTTP. Se probó con eventos y sockets
+simulados y PostgreSQL local, nunca con el bot completo ni WhatsApp real.
+
+Esta mejora NO termina el problema: la secuencia y contenido no son una outbox
+durable, el límite de ocho aún no se verificó contra todos los flujos, y un
+proceso caído puede perder respuestas. `recordInbound` puede bloquear una nueva
+ejecución del evento aunque el bot no haya concluido; un orden distinto en una
+reproducción no equivale a la misma operación. Aún hay tareas del bot en segundo
+plano y efectos de BD que no son atómicos con la salida, sin recuperación ni
+auditoría operacional de intentos inciertos. Un fallo previo puede dejar una
+conversación parcialmente respondida. Nunca reintentar en automático ni activar
+esto hasta diseñar y probar recuperación y comportamiento completo del bot.
+La conexión, STOP, gateway y aislamientos anteriores siguen pendientes.

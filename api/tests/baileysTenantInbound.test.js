@@ -27,6 +27,28 @@ describe('puente experimental de entrada Baileys',()=>{
   const job=f.queue.enqueue.mock.calls[0][0];expect(job.jid).toBe('5493436980000@s.whatsapp.net');expect(job.getSocket()).toBe(task.socket);
   f.setSocket({});expect(job.getSocket()).toBeNull();
  });
+ it('asigna índices internos distintos en orden y limita las respuestas por evento',async()=>{
+  const f=fixture(),out=[];
+  f.handleBot.mockImplementation(async(_payload,tenant,{sendReply,senderDigits})=>{
+   out.push(await sendReply({tenantId:2,toDigits:senderDigits,bodyText:'denegada'}));
+   for(let i=0;i<9;i++)out.push(await sendReply({tenantId:tenant,toDigits:senderDigits,bodyText:'mensaje '+i}));
+  });
+  expect((await f.bridge.onInbound(f.make())).reason).toBe('handled');
+  expect(out[0].error).toBe('recipient_context_mismatch');expect(out[9].error).toBe('response_limit');
+  expect(f.queue.enqueue.mock.calls.map(([job])=>job.responseIndex)).toEqual([0,1,2,3,4,5,6,7]);
+ });
+ it('conserva el orden concurrente y corta respuestas tras resultado incierto',async()=>{
+  const f=fixture(),results=[];
+  f.queue.enqueue.mockResolvedValueOnce({ok:false,error:'delivery_unknown',deliveryUnknown:true});
+  f.handleBot.mockImplementation(async(_payload,tenant,{sendReply,senderDigits})=>{
+   const args={tenantId:tenant,toDigits:senderDigits,bodyText:'mensaje'};
+   results.push(...await Promise.all([sendReply(args),sendReply(args),sendReply(args)]));
+  });
+  expect((await f.bridge.onInbound(f.make())).reason).toBe('handled');
+  expect(results[0]).toMatchObject({ok:false,deliveryUnknown:true});
+  expect(results.slice(1)).toEqual([{ok:false,error:'prior_response_unresolved'},{ok:false,error:'prior_response_unresolved'}]);
+  expect(f.queue.enqueue).toHaveBeenCalledTimes(1);expect(f.queue.enqueue.mock.calls[0][0].responseIndex).toBe(0);
+ });
  it('procesa STOP aunque no tenga id ni fecha y sin pasar por spam',async()=>{
   const f=fixture();const task=f.make('STOP');delete task.message.key.id;delete task.message.messageTimestamp;
   expect(await f.bridge.onInbound(task)).toMatchObject({accepted:true,reason:'stop_recorded'});
