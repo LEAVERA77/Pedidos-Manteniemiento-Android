@@ -5,7 +5,7 @@ import pg from 'pg';
 import {inspectBaileysGatewayIsolation as inspect} from '../services/baileysGatewayIsolationPreflight.js';
 const dsn=process.env.CAMPO_OFFLINE_TEST_DATABASE_URL||'';
 if(dsn){const u=new URL(dsn);if(!['postgres:','postgresql:'].includes(u.protocol)||u.hostname!=='127.0.0.1'||u.port!=='55442'||u.pathname!=='/campo_offline_test'||u.search||u.hash)throw Error('Solo PostgreSQL local descartable');}
-const names=['baileys_tenant_auth','baileys_tenant_fence','baileys_tenant_fence_identity','baileys_tenant_safety','baileys_tenant_optout','baileys_tenant_safety_audit','baileys_trusted_contacts','baileys_trusted_contacts_audit','baileys_tenant_delivery_ledger','baileys_tenant_response_outbox','baileys_guard_contacts','baileys_guard_inbound_ids','baileys_guard_limits','baileys_guard_attempts','baileys_warmup_state','baileys_admin_audit','baileys_session_admin_audit'];
+const names=['baileys_tenant_auth','baileys_tenant_fence','baileys_tenant_fence_identity','baileys_tenant_safety','baileys_tenant_optout','baileys_tenant_safety_audit','baileys_trusted_contacts','baileys_trusted_contacts_audit','baileys_tenant_delivery_ledger','baileys_tenant_response_outbox','baileys_tenant_inbound_journal','baileys_guard_contacts','baileys_guard_inbound_ids','baileys_guard_limits','baileys_guard_attempts','baileys_warmup_state','baileys_admin_audit','baileys_session_admin_audit'];
 describe.skipIf(!dsn)('preflight parcial del rol gateway en PG local',()=>{
  const suffix=randomBytes(10).toString('hex'),dbName='gn_gateway_test_'+suffix,role='gn_gateway_'+suffix,via='gn_gateway_grant_'+suffix;
  let control,owner,gateway,createdDb=false,createdRole=false,createdVia=false;

@@ -534,3 +534,50 @@ requiere detener y comprobar todas las réplicas antiguas y el tráfico, respald
 y monitoreo; pausar también interrumpe WhatsApp. No implica que multitenant esté
 listo ni permite migrar sesión automáticamente. Un rollback que vuelva a iniciar
 credenciales antiguas requiere revisión por obsolescencia del estado Signal.
+
+### Diario cifrado entrante: ensayo local, no recuperación
+
+La composición inyectable `createBaileysTenantRuntime` acepta opcionalmente un
+`inboundJournal` y requiere fencing y outbox para usarlo. No se instala en el
+runtime configurado ni en `server.js`; la migración es experimental y no se
+aplicó remotamente. Para una entrada ordinaria admitida, convierte una copia
+protobuf de `WebMessageInfo` a bytes, limita el tamaño a 1 MiB y la cifra con
+AES-256-GCM; el identificador es HMAC por tenant/JID/ID, y el tenant e ID quedan
+incluidos como datos autenticados. La deduplicación/guardia y la inserción se
+confirman o revierten juntas en la misma transacción fenced; si falta la tabla,
+falla la inserción o se encuentra un diario previo, el bot no se llama. Una
+entrada denegada revierte también las escrituras parciales de la guardia. El
+preflight parcial incorpora la tabla nueva, sin que ello certifique aislamiento.
+
+Las pruebas locales en bases descartables y sockets simulados cubren duplicados
+concurrentes, rollback después del INSERT, ausencia de tabla, aislamiento de
+consultas, generación reemplazada, manipulación del tag de autenticación, clave errónea,
+tamaño y muestras de texto/ubicación/metadatos de imagen. STOP conserva su vía
+propia y no depende de la captura: NO es un diario integral de todos los eventos.
+El protobuf puede descartar campos no reconocidos; se probaron solo algunos tipos
+con la versión instalada. Las fotos/documentos remotos no se descargan ni se
+conservan como archivos, y sus referencias pueden vencer. Tampoco se guardan
+mensajes rechazados, LID sin resolver, grupos ni eventos no admitidos. El tamaño
+se comprueba después de serializar, no protege contra un objeto fuente gigantesco.
+
+La entrada se confirma ANTES de llamar al bot, no junto con él: caída o fallo
+posterior puede dejar la entrada deduplicada sin respuesta o con efectos parciales.
+Un ensayo con efecto de negocio ficticio y error posterior demuestra que el
+registro no revierte ese efecto y que el duplicado no reinicia el bot. No hay
+estado de finalización ni recuperación manual/automática, punto de reanudación,
+correspondencia transaccional con outbox, ni atomicidad de efectos del bot. `list`
+solo devuelve los primeros 50 sin paginación, `inspect` es una función interna
+sin autorización HTTP ni auditoría operativa y no es una interfaz de recuperación.
+No usar estos métodos para reejecutar, enviar ni borrar mensajes.
+
+El fencing verifica la generación bajo lock, NO la existencia actual del lease:
+una prueba local muestra que un token de lease liberado sigue aceptándose hasta
+que otro dueño incrementa la generación. El runtime verifica lease y socket antes,
+pero existe una ventana de carrera entre esa comprobación y la transacción; esto
+no protege por sí solo contra pérdida de conexión antes de un nuevo dueño. Falta
+resolver esa coordinación para un corte o recuperación seguros. También faltan
+retención, rotación y custodia de claves, backups y análisis de capacidad; la
+pérdida de clave vuelve ilegibles los registros y cambiarla afecta la identidad
+HMAC. Un owner o gateway SQL amplio puede borrar o alterar datos; cifrado no es
+backup ni protección frente a quien posee la clave. Mantener desactivado y no
+escanear QR ni migrar o modificar producción por este ensayo.

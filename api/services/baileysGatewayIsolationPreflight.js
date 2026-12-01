@@ -7,7 +7,7 @@ const tables=Object.freeze([
  'baileys_tenant_auth','baileys_tenant_fence','baileys_tenant_fence_identity',
  'baileys_tenant_safety','baileys_tenant_optout','baileys_tenant_safety_audit',
  'baileys_trusted_contacts','baileys_trusted_contacts_audit','baileys_tenant_delivery_ledger',
- 'baileys_tenant_response_outbox','baileys_guard_contacts','baileys_guard_inbound_ids',
+ 'baileys_tenant_response_outbox','baileys_tenant_inbound_journal','baileys_guard_contacts','baileys_guard_inbound_ids',
  'baileys_guard_limits','baileys_guard_attempts','baileys_warmup_state','baileys_admin_audit','baileys_session_admin_audit',
 ]);
 export async function inspectBaileysGatewayIsolation({query}={}){
