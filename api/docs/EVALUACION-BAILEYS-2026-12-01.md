@@ -92,3 +92,33 @@ bloqueo ni activar flags en producción con base en este ensayo.
 El ensayo transaccional de migraciones parciales fue ejecutado en Neon de pruebas
 por el operador: `STAGING_ENSAYO_OK ROLLBACK_VERIFICADO`, usando la rama WIP y
 psql 18. No es prueba del recorrido anterior ni de una cuenta WhatsApp.
+
+## Composición con BD inyectada y roles separados (solo local)
+
+`createBaileysTenantIsolatedRuntime` es una composición experimental NO montada
+que exige adaptador de consulta/transacción y claves explícitas. Conecta guard,
+safety, confianza, libro, política con fencing y autenticación cifrada a ese
+adaptador; rechaza overrides de auth/entrada para evitar fallbacks accidentales.
+No verifica que el coordinador, adaptador y bot usen el mismo destino: quien lo
+integre debe validarlo; el bot inyectado puede usar otras conexiones. Tampoco
+monta un router ni reemplaza el pool general de la aplicación.
+
+Prueba local con PG 17, base aleatoria y dos roles NOINHERIT sin superusuario:
+se concedieron permisos a tablas Baileys al rol runtime (y SELECT a clientes y
+usuarios), mientras el gateway no puede acceder a esas tablas. Un guard simulado
+de importación hace fallar cualquier uso del pool global. Dos tenants recorren
+auth, lease, guard, fencing, ledger y transporte simulado; no se probó bot real.
+Los grants son una fixture amplia, no política revisada de mínimo privilegio;
+el rol runtime puede acceder a datos de otros tenants y depende de lógica de
+aplicación. El preflight del gateway es parcial, no protege todas las tablas ni
+otras rutas. En la API real SQL gateway y resto usan actualmente el mismo pool;
+este prototipo no separa sus conexiones ni sustituye el SQL libre.
+
+Bloqueo de staging: `DB_CONNECTION` allí exige channel_binding=require. El
+cliente Node `pg` usado por runtime prefiere SCRAM-PLUS pero no lo garantiza y
+`strictNeonNodeConfig` rechaza require en vez de degradarlo; la conexión psql
+exitosa NO prueba la seguridad de Node. No quitar ese requisito para facilitar la
+prueba. Falta diseñar y verificar transporte Node equivalente, destino y roles
+independientes en Neon, conexión directa de coordinación, migraciones de ensayo,
+arranque aislado sin bot/red real, cleanup y supervisión. No se aplicaron grants
+ni migraciones persistentes en Neon, ni se probó este runtime allí. NO PRODUCCIÓN.
