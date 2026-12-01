@@ -581,3 +581,36 @@ pérdida de clave vuelve ilegibles los registros y cambiarla afecta la identidad
 HMAC. Un owner o gateway SQL amplio puede borrar o alterar datos; cifrado no es
 backup ni protección frente a quien posee la clave. Mantener desactivado y no
 escanear QR ni migrar o modificar producción por este ensayo.
+
+### Ensayo: transacciones en la sesión propietaria del lease
+
+`baileysOwnedTransactionLease.js` es un prototipo separado, NO utilizado por
+el gestor, runtime, auth, migración ni servidor. Mantiene el advisory lock de
+cada tenant y ejecuta sus transacciones SQL serializadas en ESA misma conexión
+PostgreSQL, sin pool transaccional. Verifica generación y lock, y bloquea nuevas
+operaciones al iniciarse la liberación. Un callback interno que sigue abierto
+cuando se solicita release se revierte si todavía no comenzó COMMIT. Se probó
+contra la guardia y diario reales usando una composición local de ensayo: ambos
+se confirmaron o revirtieron juntos en esa sesión; NO es integración al runtime.
+
+El ensayo terminó realmente el backend PG local durante una transacción con
+INSERT, antes de COMMIT: PostgreSQL revirtió la escritura, se informó la pérdida
+y el dueño siguiente obtuvo nueva generación. Se ensayaron simultaneidad,
+liberación, pérdida del lock, errores SQL y sesiones independientes por tenant.
+Esto aborda la brecha solo para las operaciones SQL que eventualmente se
+trasladen correctamente a esa misma sesión. El código actual del runtime sigue
+usando el fencing anterior y conserva la carrera descrita arriba.
+
+Límites: si COMMIT ya se ejecutó, release no lo deshace; se demostró además que
+una respuesta perdida después de COMMIT puede reportar error aunque sí confirmó.
+No reintentar ni deducir rollback a partir de ese error sin reconciliación. No
+protege llamadas de red, acciones del bot fuera de esta transacción, STOP, otras
+rutas/conexiones, SQL libre con owner ni entrega de WhatsApp. La conexión directa
+y su TLS, identidad y permisos requieren verificación real: filtrar el nombre
+`-pooler` no garantiza que la ruta no tenga un proxy transaccional. Conexión por
+tenant, esperas y bloqueos requieren estudio de capacidad, timeouts y shutdown;
+release espera a que el callback termine y puede quedar bloqueado indefinidamente.
+Los callbacks deben ser código interno confiable, sin SQL de usuario, sin cambiar
+control transaccional o advisory locks, sin transacciones anidadas, y deben esperar
+cada consulta. El prototipo no es una frontera frente a código o roles maliciosos.
+Ningún cambio en producción, activación ni QR se autoriza con esta prueba.
