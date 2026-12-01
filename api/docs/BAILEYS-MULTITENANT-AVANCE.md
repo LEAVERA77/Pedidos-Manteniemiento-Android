@@ -433,3 +433,37 @@ y clientes viejos pueden alterar el registro y saltar estos controles.
 Pruebas JWT y HTTP reales contra dos tenants ficticios en PG descartable,
 rechazo de JWT sin tenant, cambio de rol/tenant y consulta cruzada, ausencia de
 tabla y router real cerrado. No hay Neon, tráfico WhatsApp ni despliegue remoto.
+
+
+## Diario cifrado experimental para recuperación (sin conectar)
+
+Se agregó `baileysResponseOutbox.js` y migración
+`baileys_tenant_response_outbox.sql`, solo para ensayos locales. El servicio
+recibe una transacción y fencing explícitos; no se integra al bot, a la cola, al
+router, ni arranca en servidor. Guarda teléfono, texto, ID del evento y tiempo
+en payload AES-256-GCM con AAD de entidad e identificador; deriva subclaves por
+HKDF para cifrar y HMAC. El identificador se calcula por entidad, remitente
+canónico, evento y ordinal; repetición del mismo contenido es idempotente y
+contenido distinto se rechaza. No guarda esos campos sensibles en texto claro,
+pero timestamps, estado y volumen son visibles y la aplicación/clave sí los lee.
+
+`prepared` representa preparación en este componente, `attempt_started` es
+un intento que ya no se permite iniciar otra vez, y `transport_returned` solo
+indica retorno del transporte. La transición de inicio confirma antes de devolver
+un token aleatorio de intento y el contenido; solo ese token y una generación
+válida pueden marcar retorno. Un reinicio pierde el token en memoria y conserva
+el estado incierto, sin reenvío automático. No hay método de borrado/reversión
+o resolución administrativa ni workers. Un `prepared` **no autoriza enviar**:
+hay que revalidar STOP, ventana, identidad, orden, consentimiento y socket;
+hasta integrar atómicamente el camino completo tampoco demuestra ausencia de
+un envío por versiones anteriores u otras vías. El contenido cifrado no es un
+respaldo, ni protege de owner que borra/restaura o edita estado, o de un proceso
+con la clave. Puede quedar con clave errónea/cifrado corrupto; falla cerrado.
+
+Pendiente: decidir integración entre outbox, libro previo y deduplicación de
+entrada sin doble escritura, protección de efectos del bot, recuperación y
+paginación supervisadas, gestión y rotación de claves, retención, backups,
+privacidad, monitorización, migración de sesión, roles y gateway, y pruebas del
+bot entero con caída de proceso y transporte real controlado. No basta un
+conjunto de tests simulados ni se garantiza exactamente una entrega. Nunca
+ejecutar la migración en producción ni activar flags por este avance.
