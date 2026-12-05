@@ -1,0 +1,7 @@
+import {describe,it,expect,vi} from 'vitest';
+import {createScopedPedidosReader as create} from '../staging/baileysScopedPedidos.js';
+describe('repositorio experimental por tenant',()=>{
+ it('valida tenant y teléfono antes de consultar',async()=>{expect(()=>create({tenantId:0,query:vi.fn()})).toThrow('PEDIDOS_CONTEXTO_INVALIDO');const query=vi.fn();const r=create({tenantId:1,query});for(const phone of ['abc','123','549343 1111111',null])await expect(r.listOpenForExactPhone(phone)).rejects.toThrow('PEDIDOS_TELEFONO_INVALIDO');expect(query).not.toHaveBeenCalled()});
+ it('asocia el tenant al construir y no permite pasar SQL o tenant desde la llamada',async()=>{const query=vi.fn(async()=>({rows:[{numero_pedido:'1',tipo_trabajo:'Agua',estado:'Abierto',fecha_creacion:null,secreto:'no exponer'}]}));const r=create({tenantId:2,query});const rows=await r.listOpenForExactPhone('5493431111111',3);expect(query.mock.calls[0][1]).toEqual([2,'5493431111111']);expect(query.mock.calls[0][0]).toContain('tenant_id=$1');expect(query.mock.calls[0][0]).not.toMatch(/\bLIKE\b/i);expect(rows[0]).not.toHaveProperty('secreto');expect(Object.isFrozen(r)).toBe(true)});
+ it('sanitiza errores y rechaza resultados inesperados',async()=>{for(const value of [Promise.reject(Error('información sensible')),Promise.resolve({rows:null}),Promise.resolve({rows:[{},{},{},{}]})]){const r=create({tenantId:1,query:()=>value});await expect(r.listOpenForExactPhone('5493431111111')).rejects.toThrow('PEDIDOS_CONSULTA_FALLIDA')}});
+});

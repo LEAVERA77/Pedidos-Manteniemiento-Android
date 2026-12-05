@@ -1,3 +1,4 @@
+import { currentBaileysTenantContext } from './baileysTenantContext.js';
 import { query } from "../db/neon.js";
 import {
   tipoTrabajoPermitidoParaNuevoPedido,
@@ -269,6 +270,8 @@ export async function crearPedidoDesdeWhatsappBot({
   /** Línea de negocio activa ('electricidad' | 'agua' | 'municipio'). */
   businessType = null,
 }) {
+  // Sin repositorio aislado verificado, no permitir escrituras desde Baileys tenant.
+  if (currentBaileysTenantContext()) throw new Error('baileys_pedido_no_aislado');
   const tt = String(tipoTrabajo || "").trim();
   let de = String(descripcion || "").trim();
   const notaInt =

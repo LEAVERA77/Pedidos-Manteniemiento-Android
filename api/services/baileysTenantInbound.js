@@ -93,13 +93,17 @@ export function createBaileysTenantInbound({manager,guardStore,queue,handleBot,b
    const payload=await buildPayload({tenantId,socket,message,jid,senderDigits:sender});
    if(!getSocket())return {accepted:false,reason:'socket_changed'};
    const canonicalSender=normalizeWhatsAppRecipientForMeta(sender);
+   let replyOpen=true;
    const sendReply=({tenantId:replyTenant,toDigits,bodyText})=>{
+    if(!replyOpen)return Promise.resolve({ok:false,error:'reply_context_expired'});
     if(replyTenant!==tenantId || !/^\d{8,22}$/.test(String(toDigits||'')) ||
        normalizeWhatsAppRecipientForMeta(toDigits)!==canonicalSender)
      return Promise.resolve({ok:false,error:'recipient_context_mismatch'});
     return enqueue(bodyText);
    };
-   await handleBot(payload,tenantId,{sendReply,senderDigits:sender});
+   // No habilitar nuevas respuestas desde tareas diferidas una vez finalizado el bot.
+   // Las respuestas ya encoladas conservan las validaciones del guard y lease.
+   try{await handleBot(payload,tenantId,{sendReply,senderDigits:sender})}finally{replyOpen=false}
    return {accepted:true,reason:'handled'};
   }catch(_){return {accepted:false,reason:'processing_unavailable'};}
  }

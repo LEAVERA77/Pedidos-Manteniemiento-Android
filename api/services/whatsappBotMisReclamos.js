@@ -1,3 +1,4 @@
+import { currentBaileysTenantContext } from './baileysTenantContext.js';
 /**
  * Bot WhatsApp (Meta): consulta «Mis reclamos» y aviso a admins por chat humano.
  * made by leavera77
@@ -421,6 +422,8 @@ export async function notificarAdminsChatOperadorSolicitadoWhatsapp({
   nombreVecino,
   telefonoVecino,
 }) {
+  // Avisos a terceros no son respuestas al remitente; fallar antes de leer BD.
+  if (currentBaileysTenantContext()) throw new Error('baileys_notificacion_terceros_bloqueada');
   const tid = Number(tenantId);
   if (!Number.isFinite(tid) || tid < 1) return;
   const nom = String(nombreVecino || "").trim() || "Vecino";

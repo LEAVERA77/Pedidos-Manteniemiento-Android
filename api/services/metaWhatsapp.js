@@ -4,6 +4,8 @@
  * Activo con `WHATSAPP_PROVIDER=meta` (default). Cambiar proveedor: `api/docs/CAMBIAR_PROVEEDOR_WHATSAPP.md`.
  */
 
+import { currentBaileysTenantContext } from './baileysTenantContext.js';
+
 const rawVer = String(process.env.META_GRAPH_API_VERSION || "v21.0").trim();
 const GRAPH_VERSION = (rawVer.startsWith("v") ? rawVer : `v${rawVer}`) || "v21.0";
 
@@ -108,6 +110,8 @@ export async function sendWhatsAppTextWithCredentials(
   bodyText,
   { accessToken, phoneNumberId, purpose }
 ) {
+  // Contexto tenant Baileys no puede enviar por la API Meta directamente.
+  if (currentBaileysTenantContext()) return {ok:false,error:"baileys_meta_transport_blocked"};
   const purposeTag = String(purpose || "unspecified").slice(0, 96);
   const token = String(accessToken || "").trim();
   const pid = String(phoneNumberId || "").trim();
@@ -233,6 +237,8 @@ export async function sendWhatsAppInteractiveListWithCredentials(
   { bodyText, buttonText, sectionTitle, tipos },
   { accessToken, phoneNumberId, purpose }
 ) {
+  // Contexto tenant Baileys no puede enviar por la API Meta directamente.
+  if (currentBaileysTenantContext()) return {ok:false,error:"baileys_meta_transport_blocked"};
   const purposeTag = String(purpose || "interactive_list").slice(0, 96);
   const token = String(accessToken || "").trim();
   const pid = String(phoneNumberId || "").trim();
@@ -346,6 +352,8 @@ export async function sendWhatsAppInteractiveButtonsWithCredentials(
   { bodyText, buttons },
   { accessToken, phoneNumberId, purpose }
 ) {
+  // Contexto tenant Baileys no puede enviar por la API Meta directamente.
+  if (currentBaileysTenantContext()) return {ok:false,error:"baileys_meta_transport_blocked"};
   const purposeTag = String(purpose || "interactive_buttons").slice(0, 96);
   const token = String(accessToken || "").trim();
   const pid = String(phoneNumberId || "").trim();

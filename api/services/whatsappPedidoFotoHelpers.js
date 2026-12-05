@@ -28,6 +28,8 @@ function looksLikeWhapiMediaId(id) {
  * @param {{ directUrl?: string }} [opts] — enlace público si Whapi tiene Auto Download
  */
 export async function whatsappPedidoSubirFotoDesdeMediaId(mediaId, accessToken, opts = {}) {
+  // La descarga/subida no tiene aún aislamiento ni autorización auditados.
+  if (currentBaileysTenantContext()) throw new Error('baileys_foto_no_aislada');
   const directUrl = opts.directUrl ? String(opts.directUrl).trim() : "";
   const mid = mediaId ? String(mediaId).trim() : "";
   if (!directUrl && !mid) {

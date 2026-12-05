@@ -27,6 +27,15 @@ describe('puente experimental de entrada Baileys',()=>{
   const job=f.queue.enqueue.mock.calls[0][0];expect(job.jid).toBe('5493436980000@s.whatsapp.net');expect(job.getSocket()).toBe(task.socket);
   f.setSocket({});expect(job.getSocket()).toBeNull();
  });
+ it('revoca la función de respuesta al terminar el bot, tanto en éxito como en error',async()=>{
+  for(const fail of [false,true]){
+   const f=fixture();let reply;
+   f.handleBot.mockImplementation(async(_p,_id,ctx)=>{reply=ctx.sendReply;if(fail)throw Error('fallo')});
+   const result=await f.bridge.onInbound(f.make());expect(result.reason).toBe(fail?'processing_unavailable':'handled');
+   expect(await reply({tenantId:1,toDigits:'5493436980000',bodyText:'respuesta tardía'})).toEqual({ok:false,error:'reply_context_expired'});
+   expect(f.queue.enqueue).not.toHaveBeenCalled();
+  }
+ });
  it('asigna índices internos distintos en orden y limita las respuestas por evento',async()=>{
   const f=fixture(),out=[];
   f.handleBot.mockImplementation(async(_payload,tenant,{sendReply,senderDigits})=>{

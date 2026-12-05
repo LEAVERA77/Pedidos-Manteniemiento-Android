@@ -1,3 +1,4 @@
+import { responderEstadoAutomaticoWa } from "./whatsappBotEstadoAutomatico.js";
 import { randomBytes } from "crypto";
 import { currentBaileysTenantContext, runBaileysTenantContext } from "./baileysTenantContext.js";
 import { query } from "../db/neon.js";
@@ -77,7 +78,6 @@ import { upsertTelefonoSociosCatalogoDesdeWhatsappInbound } from "../utils/socio
 import {
   resolveTenantIdByMetaPhoneNumberId,
   resolveWhatsappBotTarget,
-  resolveWhatsappBotTargetForTenant,
 } from "./metaTenantWhatsapp.js";
 import {
   getWhatsappBotActiveTarget,
@@ -2355,40 +2355,7 @@ function _esConsultaEstadoAutoWa(lower) {
 }
 
 async function _responderEstadoAutomaticoWa(phone, tid, phoneNumberId, ctx) {
-  try {
-    const dig = String(phone || "").replace(/\D/g, "");
-    if (dig.length < 8) return false;
-    const r = await query(
-      `SELECT numero_pedido, tipo_trabajo, estado, fecha_creacion
-       FROM pedidos
-       WHERE tenant_id = $1 AND estado NOT IN ('Cerrado','Desestimado','Derivado externo')
-         AND (telefono_contacto = $2
-              OR regexp_replace(COALESCE(telefono_contacto,''),'\\D','','g') LIKE '%' || $3)
-       ORDER BY fecha_creacion DESC LIMIT 3`,
-      [Number(tid), phone, dig.slice(-10)]
-    );
-    if (!r.rows?.length) {
-      await reply(
-        phone,
-        "No encontramos reclamos abiertos asociados a tu número.\n\n" +
-          "Podés escribir *0* para buscar por NIS/nombre, o *menú* para ver opciones.",
-        tid,
-        phoneNumberId
-      );
-      return true;
-    }
-    let msg = "📋 *Tus reclamos abiertos:*\n\n";
-    for (const p of r.rows) {
-      const fecha = p.fecha_creacion ? new Date(p.fecha_creacion).toLocaleDateString("es-AR") : "";
-      msg += `• *${p.numero_pedido || "#"}* — ${p.tipo_trabajo || "Sin tipo"}\n  Estado: *${p.estado}* (${fecha})\n\n`;
-    }
-    msg += "_Escribí *menú* para más opciones._";
-    await reply(phone, msg, tid, phoneNumberId);
-    return true;
-  } catch (e) {
-    console.warn("[wa-auto-status]", e?.message || e);
-    return false;
-  }
+  return responderEstadoAutomaticoWa(phone, tid, phoneNumberId, {query, reply});
 }
 
 export async function handleInboundMetaWhatsAppPayload(body) {
@@ -2396,8 +2363,8 @@ export async function handleInboundMetaWhatsAppPayload(body) {
 }
 
 /** Solo para llamadas internas desde un socket vinculado a un tenant verificado. */
-export async function handleInboundBaileysTenantPayload(body, tenantId, {sendReply, senderDigits} = {}) {
-  if (String(process.env.WHATSAPP_PROVIDER || "").trim().toLowerCase() !== "baileys" || typeof sendReply !== "function") {
+export async function handleInboundBaileysTenantPayload(body, tenantId, {sendReply, senderDigits, resolveTarget} = {}) {
+  if (String(process.env.WHATSAPP_PROVIDER || "").trim().toLowerCase() !== "baileys" || typeof sendReply !== "function" || typeof resolveTarget !== "function") {
     throw new Error("El adaptador de respuesta Baileys no está disponible");
   }
   // El llamador interno debe obtener senderDigits del socket, no de un request HTTP.
@@ -2408,15 +2375,19 @@ export async function handleInboundBaileysTenantPayload(body, tenantId, {sendRep
       !/^\d{8,22}$/.test(String(messages[0]?.from || ""))) throw new Error("Remitente de entrada inválido");
   const sender = normalizeWhatsAppRecipientForMeta(senderDigits);
   if (!sender || normalizeWhatsAppRecipientForMeta(messages[0].from) !== sender) throw new Error("Remitente de entrada no coincide");
-  const target = await resolveWhatsappBotTargetForTenant(tenantId);
-  if (!target || target.tenantId !== tenantId) throw new Error("Tenant de entrada no verificable");
   const boundReply = args => {
     if (args.tenantId !== tenantId || !/^\d{8,22}$/.test(String(args.toDigits || "")) ||
         normalizeWhatsAppRecipientForMeta(args.toDigits) !== sender)
       return Promise.resolve({ok:false,error:"baileys_recipient_context_mismatch"});
     return sendReply(args);
   };
-  return runBaileysTenantContext({tenantId, sendReply:boundReply}, () => handleInboundWhatsAppPayload(body, target));
+  return runBaileysTenantContext({tenantId, sendReply:boundReply}, async () => {
+    // No usar el resolver global como fallback: la composición debe inyectar
+    // un adaptador específico. El resto del bot sigue sin estar aislado.
+    const target = await resolveTarget(tenantId);
+    if (!target || target.tenantId !== tenantId) throw new Error("Tenant de entrada no verificable");
+    return handleInboundWhatsAppPayload(body, target);
+  });
 }
 
 async function handleInboundWhatsAppPayload(body, trustedTarget) {
